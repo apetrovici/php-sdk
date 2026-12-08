@@ -402,17 +402,39 @@ class AccessHppCreateTransactionBuilderTest extends TestCase
         $billing = new Address();
         $billing->countryCode = 'gb';
         $billing->postalCode = 'SW1A 1AA';
+        $shipping = new Address();
+        $shipping->streetAddress1 = '1 Original Road';
+        $shipping->city = 'Dublin';
+        $shipping->countryCode = 'ie';
+        $shipping->postalCode = 'D01';
         $customer = new Customer();
         $customer->firstName = 'Alex';
-        $builder = $this->validBuilder()->withBillingAddress($billing)->withCustomer($customer);
+        $builder = $this->validBuilder()
+            ->withBillingAddress($billing)
+            ->withShippingAddress($shipping)
+            ->withCustomer($customer);
         $billing->postalCode = 'changed';
+        $shipping->streetAddress1 = 'changed';
         $customer->firstName = 'changed';
         $builder->validateHppRequest();
         $inputs = $builder->getHppInputs();
-        $this->assertSame('SW1A 1AA', $inputs['billingAddress']['postalCode']);
-        $this->assertSame('GB', $inputs['billingAddress']['countryCode']);
+        $this->assertInstanceOf(Address::class, $inputs['billingAddress']);
+        $this->assertInstanceOf(Address::class, $inputs['shippingAddress']);
+        $this->assertNotSame($billing, $inputs['billingAddress']);
+        $this->assertNotSame($shipping, $inputs['shippingAddress']);
+        $this->assertSame('SW1A 1AA', $inputs['billingAddress']->postalCode);
+        $this->assertSame('GB', $inputs['billingAddress']->countryCode);
+        $this->assertSame('1 Original Road', $inputs['shippingAddress']->streetAddress1);
+        $this->assertSame('IE', $inputs['shippingAddress']->countryCode);
         $this->assertSame('gb', $billing->countryCode);
+        $this->assertSame('ie', $shipping->countryCode);
         $this->assertSame('Alex', $inputs['customer']['firstName']);
+
+        $inputs['billingAddress']->postalCode = 'changed again';
+        $inputs['shippingAddress']->city = 'changed again';
+        $freshInputs = $builder->getHppInputs();
+        $this->assertSame('SW1A 1AA', $freshInputs['billingAddress']->postalCode);
+        $this->assertSame('Dublin', $freshInputs['shippingAddress']->city);
     }
 
     /**

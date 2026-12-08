@@ -36,10 +36,8 @@ class AccessHppCreateTransactionBuilder extends BaseBuilder
     /** @var array<string, mixed> */
     public array $additionalFields = [];
 
-    /** @var array<string, mixed>|null */
-    private ?array $billingAddress = null;
-    /** @var array<string, mixed>|null */
-    private ?array $shippingAddress = null;
+    private ?Address $billingAddress = null;
+    private ?Address $shippingAddress = null;
     /** @var array<string, mixed>|null */
     private ?array $customer = null;
     private ?string $customerPhoneNumber = null;
@@ -113,13 +111,13 @@ class AccessHppCreateTransactionBuilder extends BaseBuilder
 
     public function withBillingAddress(Address $address): self
     {
-        $this->billingAddress = $this->snapshotAddress($address);
+        $this->billingAddress = clone $address;
         return $this;
     }
 
     public function withShippingAddress(Address $address): self
     {
-        $this->shippingAddress = $this->snapshotAddress($address);
+        $this->shippingAddress = clone $address;
         return $this;
     }
 
@@ -332,8 +330,8 @@ class AccessHppCreateTransactionBuilder extends BaseBuilder
     public function getHppInputs(): array
     {
         return [
-            'billingAddress' => $this->billingAddress,
-            'shippingAddress' => $this->shippingAddress,
+            'billingAddress' => $this->billingAddress !== null ? clone $this->billingAddress : null,
+            'shippingAddress' => $this->shippingAddress !== null ? clone $this->shippingAddress : null,
             'customer' => $this->customer,
             'customerPhoneNumber' => $this->customerPhoneNumber,
             'threeDSEnabled' => $this->threeDSEnabled,
@@ -345,26 +343,15 @@ class AccessHppCreateTransactionBuilder extends BaseBuilder
         ];
     }
 
-    private function snapshotAddress(Address $address): array
-    {
-        return [
-            'address1' => $address->streetAddress1,
-            'address2' => $address->streetAddress2,
-            'address3' => $address->streetAddress3,
-            'city' => $address->city,
-            'state' => $address->getProvince(),
-            'postalCode' => $address->postalCode,
-            'countryCode' => $address->countryCode,
-        ];
-    }
-
-    private function validateAddress(array &$address, bool $shipping): void
+    private function validateAddress(Address $address, bool $shipping): void
     {
         $prefix = $shipping ? 'riskData.shipping.address.' : 'billingAddress.';
-        $country = $address['countryCode'];
+        $country = $address->countryCode;
         if ($shipping) {
-            foreach (['address1', 'city', 'countryCode', 'postalCode'] as $field) {
-                if ($address[$field] === null || (is_string($address[$field]) && trim($address[$field]) === '')) {
+            foreach (['address1' => 'streetAddress1', 'city' => 'city',
+                'countryCode' => 'countryCode', 'postalCode' => 'postalCode'] as $field => $property) {
+                $value = $address->$property;
+                if ($value === null || (is_string($value) && trim($value) === '')) {
                     throw new BuilderException('Missing required ' . $prefix . $field . '.');
                 }
             }
@@ -377,23 +364,29 @@ class AccessHppCreateTransactionBuilder extends BaseBuilder
             if (!in_array($country, array_column(IsoCountries::$allCountries, 'alpha2'), true)) {
                 throw new ArgumentException('Invalid ' . $prefix . 'countryCode.');
             }
-            $address['countryCode'] = $country;
+            $address->countryCode = $country;
         }
         if (!$shipping && $country !== 'IE' &&
-            ($address['postalCode'] === null ||
-                (is_string($address['postalCode']) && trim($address['postalCode']) === ''))) {
+            ($address->postalCode === null ||
+                (is_string($address->postalCode) && trim($address->postalCode) === ''))) {
             throw new BuilderException('Missing required billingAddress.postalCode.');
-        } elseif (!$shipping && $country === 'IE' && is_string($address['postalCode']) &&
-            trim($address['postalCode']) === '') {
+        } elseif (!$shipping && $country === 'IE' && is_string($address->postalCode) &&
+            trim($address->postalCode) === '') {
             throw new ArgumentException('Invalid billingAddress.postalCode.');
         }
-        foreach (['address1', 'address2', 'address3'] as $field) {
+        foreach (['address1' => 'streetAddress1', 'address2' => 'streetAddress2',
+            'address3' => 'streetAddress3'] as $field => $property) {
             $min = $shipping && $field === 'address1' ? 1 : 0;
-            $this->validateOptionalString($address[$field], $prefix . $field, $min, $shipping ? 80 : 85);
+            $this->validateOptionalString($address->$property, $prefix . $field, $min, $shipping ? 80 : 85);
         }
-        $this->validateOptionalString($address['city'], $prefix . 'city', $shipping ? 1 : 0, 50);
-        $this->validateOptionalString($address['state'], $prefix . 'state', $shipping ? 1 : 0, $shipping ? 30 : 50);
-        $this->validateOptionalString($address['postalCode'], $prefix . 'postalCode', $shipping ? 1 : 0, 15);
+        $this->validateOptionalString($address->city, $prefix . 'city', $shipping ? 1 : 0, 50);
+        $this->validateOptionalString(
+            $address->getProvince(),
+            $prefix . 'state',
+            $shipping ? 1 : 0,
+            $shipping ? 30 : 50
+        );
+        $this->validateOptionalString($address->postalCode, $prefix . 'postalCode', $shipping ? 1 : 0, 15);
     }
 
     private function validateOptionalString($value, string $field, int $min, int $max): void

@@ -4,6 +4,7 @@ namespace GlobalPayments\Api\Builders\RequestBuilder\WpAccess;
 
 use GlobalPayments\Api\Builders\AccessHppCreateTransactionBuilder;
 use GlobalPayments\Api\Builders\BaseBuilder;
+use GlobalPayments\Api\Entities\Address;
 use GlobalPayments\Api\Entities\WpAccessRequest;
 use GlobalPayments\Api\Entities\Exceptions\ArgumentException;
 use GlobalPayments\Api\Entities\Exceptions\UnsupportedTransactionException;
@@ -46,16 +47,10 @@ class AccessHppCreateTransactionRequestBuilder implements IRequestBuilder
         $inputs = $builder->getHppInputs();
         $typed = [];
         if ($inputs['billingAddress'] !== null) {
-            $typed['billingAddress'] = array_filter(
-                $inputs['billingAddress'],
-                static fn ($value) => $value !== null
-            );
+            $typed['billingAddress'] = $this->mapAddress($inputs['billingAddress']);
         }
         if ($inputs['shippingAddress'] !== null) {
-            $typed['riskData']['shipping']['address'] = array_filter(
-                $inputs['shippingAddress'],
-                static fn ($value) => $value !== null
-            );
+            $typed['riskData']['shipping']['address'] = $this->mapAddress($inputs['shippingAddress']);
         }
         if ($inputs['customer'] !== null) {
             if ($inputs['customer']['email'] !== null) {
@@ -97,6 +92,19 @@ class AccessHppCreateTransactionRequestBuilder implements IRequestBuilder
         }
 
         return new WpAccessRequest('POST', '/payment_pages', $json, null, $headers);
+    }
+
+    private function mapAddress(Address $address): array
+    {
+        return array_filter([
+            'address1' => $address->streetAddress1,
+            'address2' => $address->streetAddress2,
+            'address3' => $address->streetAddress3,
+            'city' => $address->city,
+            'state' => $address->getProvince(),
+            'postalCode' => $address->postalCode,
+            'countryCode' => $address->countryCode,
+        ], static fn ($value) => $value !== null);
     }
 
     public function buildRequestFromJson(mixed $jsonRequest, mixed $config): mixed

@@ -117,6 +117,8 @@ class AccessHppCreateTransactionRequestBuilderTest extends TestCase
         $billing->streetAddress1 = '1 Billing Road';
         $billing->countryCode = 'gb';
         $billing->postalCode = 'SW1A 1AA';
+        $billing->province = 'Greater London';
+        $billing->state = 'unused';
         $shipping = new Address();
         $shipping->streetAddress1 = '2 Shipping Road';
         $shipping->city = 'Dublin';
@@ -140,13 +142,18 @@ class AccessHppCreateTransactionRequestBuilderTest extends TestCase
             ->withCustomerPhoneNumber('441234567890')
             ->withAdditionalField('hostedProperties', ['showFooter' => 'true'])
             ->withAdditionalField('hostedCustomization', ['color' => '#FFFFFF']);
+        $billing->streetAddress1 = 'changed';
+        $shipping->city = 'changed';
         $body = json_decode($this->requestBuilder->buildRequest($builder, $this->config)->requestBody, true);
         $this->assertEquals([
             'merchant' => ['entity' => 'merchant'],
             'narrative' => ['line1' => 'shop'],
             'transactionReference' => 'ref',
             'value' => ['amount' => 250, 'currency' => 'GBP'],
-            'billingAddress' => ['address1' => '1 Billing Road', 'postalCode' => 'SW1A 1AA', 'countryCode' => 'GB'],
+            'billingAddress' => [
+                'address1' => '1 Billing Road', 'state' => 'Greater London',
+                'postalCode' => 'SW1A 1AA', 'countryCode' => 'GB',
+            ],
             'riskData' => [
                 'shipping' => ['address' => [
                     'address1' => '2 Shipping Road', 'city' => 'Dublin',
@@ -159,6 +166,7 @@ class AccessHppCreateTransactionRequestBuilderTest extends TestCase
             'hostedCustomization' => ['color' => '#FFFFFF'],
         ], $body);
         $this->assertSame('gb', $billing->countryCode);
+        $this->assertSame('ie', $shipping->countryCode);
     }
 
     public function testTypedSchemaValidEmptyOptionalAddressFieldsArePreserved(): void
