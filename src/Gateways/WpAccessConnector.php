@@ -98,6 +98,10 @@ class WpAccessConnector extends RestGateway implements IPaymentGateway, IAccessC
     {
         // With an empty SUPPORTED_TRANSACTION_TYPES set, this always rejects.
         $this->assertSupportedManagementType($builder);
+
+        throw new UnsupportedTransactionException(
+            'WP Access management transaction processing is not implemented in this connector.'
+        );
     }
 
     public function processReport(ReportBuilder $builder)
@@ -184,4 +188,3 @@ class WpAccessConnector extends RestGateway implements IPaymentGateway, IAccessC
         }
     }
 }
-

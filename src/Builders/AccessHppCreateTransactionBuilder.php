@@ -5,6 +5,9 @@ namespace GlobalPayments\Api\Builders;
 use GlobalPayments\Api\Entities\Exceptions\ArgumentException;
 use GlobalPayments\Api\Entities\Exceptions\BuilderException;
 use GlobalPayments\Api\Entities\Exceptions\UnsupportedTransactionException;
+use GlobalPayments\Api\Entities\Address;
+use GlobalPayments\Api\Entities\Customer;
+use GlobalPayments\Api\Entities\Enums\IsoCountries;
 use GlobalPayments\Api\Entities\WpAccess\ResultUrls;
 use GlobalPayments\Api\Gateways\IAccessRequestGateway;
 use GlobalPayments\Api\ServicesContainer;
@@ -14,10 +17,9 @@ use GlobalPayments\Api\Utils\GenerationUtils;
  * Fluent builder for the Worldpay Access HPP "Create a new transaction"
  * operation (`POST /payment_pages`).
  *
- * Less common optional top-level objects (billingAddress, createToken,
- * customerAgreement, fraud, fundsTransfer, hostedCustomization,
- * hostedProperties, locale, paymentInstrument, riskData,
- * settlement, threeDS) are accepted via `withAdditionalField()` as a
+ * Less common optional top-level objects (fraud, fundsTransfer, hostedCustomization,
+ * hostedProperties, locale, paymentInstrument, riskData and settlement) are accepted
+ * via `withAdditionalField()` as a
  * deliberate simplification instead of a dedicated setter per nested object;
  * this builder does not validate their internal structure.
  */
@@ -33,6 +35,21 @@ class AccessHppCreateTransactionBuilder extends BaseBuilder
 
     /** @var array<string, mixed> */
     public array $additionalFields = [];
+
+    /** @var array<string, mixed>|null */
+    private ?array $billingAddress = null;
+    /** @var array<string, mixed>|null */
+    private ?array $shippingAddress = null;
+    /** @var array<string, mixed>|null */
+    private ?array $customer = null;
+    private ?string $customerPhoneNumber = null;
+    private ?bool $threeDSEnabled = null;
+    private ?bool $tokenCreation = null;
+    private ?string $tokenOptIn = null;
+    private ?string $tokenNamespace = null;
+    private ?string $tokenDescription = null;
+    /** @var array<string, string>|null */
+    private ?array $customerAgreement = null;
 
     /**
      * Last typed configuration; additionalFields holds the outbound snapshot.
@@ -66,6 +83,7 @@ class AccessHppCreateTransactionBuilder extends BaseBuilder
                 'Transaction reference must not be empty.'
             );
         }
+        $this->validateTransactionReference($transactionReference);
 
         $this->transactionReference = $transactionReference;
         return $this;
@@ -90,6 +108,71 @@ class AccessHppCreateTransactionBuilder extends BaseBuilder
         }
 
         $this->currency = strtoupper($currency);
+        return $this;
+    }
+
+    public function withBillingAddress(Address $address): self
+    {
+        $this->billingAddress = $this->snapshotAddress($address);
+        return $this;
+    }
+
+    public function withShippingAddress(Address $address): self
+    {
+        $this->shippingAddress = $this->snapshotAddress($address);
+        return $this;
+    }
+
+    public function withCustomer(Customer $customer): self
+    {
+        $this->customer = [
+            'firstName' => $customer->firstName,
+            'lastName' => $customer->lastName,
+            'email' => $customer->email,
+        ];
+        return $this;
+    }
+
+    public function withCustomerPhoneNumber(string $phoneNumber): self
+    {
+        $this->validatePhoneNumber($phoneNumber);
+        $this->customerPhoneNumber = $phoneNumber;
+        return $this;
+    }
+
+    public function withThreeDS(bool $enabled): self
+    {
+        $this->threeDSEnabled = $enabled;
+        return $this;
+    }
+
+    public function withTokenCreation(bool $enabled): self
+    {
+        $this->tokenCreation = $enabled;
+        return $this;
+    }
+
+    public function withTokenOptIn(string $optIn): self
+    {
+        $this->tokenOptIn = $optIn;
+        return $this;
+    }
+
+    public function withTokenNamespace(string $namespace): self
+    {
+        $this->tokenNamespace = $namespace;
+        return $this;
+    }
+
+    public function withTokenDescription(string $description): self
+    {
+        $this->tokenDescription = $description;
+        return $this;
+    }
+
+    public function withCustomerAgreement(string $type, string $storedCardUsage): self
+    {
+        $this->customerAgreement = ['type' => $type, 'storedCardUsage' => $storedCardUsage];
         return $this;
     }
 
@@ -188,7 +271,7 @@ class AccessHppCreateTransactionBuilder extends BaseBuilder
 
     public function execute($configName = 'default')
     {
-        $this->validateRequiredFields();
+        $this->validateHppRequest();
 
         if (empty($this->correlationId)) {
             $this->correlationId = GenerationUtils::getGuid();
@@ -202,6 +285,138 @@ class AccessHppCreateTransactionBuilder extends BaseBuilder
         }
 
         return $client->processBuilderRequest($this);
+    }
+
+    /** @internal Used by the Access request builder before transport. */
+    public function validateHppRequest(): void
+    {
+        $this->validateRequiredFields();
+        $this->validateTransactionReference($this->transactionReference ?? '');
+
+        if ($this->billingAddress !== null && array_key_exists('billingAddress', $this->additionalFields)) {
+            throw new ArgumentException('billingAddress cannot be supplied as both typed and additional fields.');
+        }
+        if (($this->shippingAddress !== null || $this->customer !== null || $this->customerPhoneNumber !== null)
+            && array_key_exists('riskData', $this->additionalFields)) {
+            throw new ArgumentException('riskData cannot be supplied with typed customer or shipping fields.');
+        }
+        if ($this->threeDSEnabled !== null && array_key_exists('threeDS', $this->additionalFields)) {
+            throw new ArgumentException('threeDS cannot be supplied as both typed and additional fields.');
+        }
+        if (($this->tokenCreation !== null || $this->tokenOptIn !== null ||
+            $this->tokenNamespace !== null || $this->tokenDescription !== null) &&
+            array_key_exists('createToken', $this->additionalFields)) {
+            throw new ArgumentException('createToken cannot be supplied as both typed and additional fields.');
+        }
+        if ($this->billingAddress !== null) {
+            $this->validateAddress($this->billingAddress, false);
+        }
+        if ($this->shippingAddress !== null) {
+            $this->validateAddress($this->shippingAddress, true);
+        }
+        if ($this->customer !== null) {
+            $this->validateOptionalString($this->customer['firstName'], 'riskData.transaction.firstName', 1, 22);
+            $this->validateOptionalString($this->customer['lastName'], 'riskData.transaction.lastName', 1, 22);
+            $email = $this->customer['email'];
+            $this->validateOptionalString($email, 'riskData.account.email', 3, 128);
+            if ($email !== null && !preg_match('/^(.+@.+\..+)?$/D', $email)) {
+                throw new ArgumentException('Invalid riskData.account.email.');
+            }
+        }
+        if ($this->customerPhoneNumber !== null) {
+            $this->validatePhoneNumber($this->customerPhoneNumber);
+        }
+    }
+
+    /** @internal Returns the validated snapshots to the Access request builder. */
+    public function getHppInputs(): array
+    {
+        return [
+            'billingAddress' => $this->billingAddress,
+            'shippingAddress' => $this->shippingAddress,
+            'customer' => $this->customer,
+            'customerPhoneNumber' => $this->customerPhoneNumber,
+            'threeDSEnabled' => $this->threeDSEnabled,
+            'tokenCreation' => $this->tokenCreation,
+            'tokenOptIn' => $this->tokenOptIn,
+            'tokenNamespace' => $this->tokenNamespace,
+            'tokenDescription' => $this->tokenDescription,
+            'customerAgreement' => $this->customerAgreement,
+        ];
+    }
+
+    private function snapshotAddress(Address $address): array
+    {
+        return [
+            'address1' => $address->streetAddress1,
+            'address2' => $address->streetAddress2,
+            'address3' => $address->streetAddress3,
+            'city' => $address->city,
+            'state' => $address->getProvince(),
+            'postalCode' => $address->postalCode,
+            'countryCode' => $address->countryCode,
+        ];
+    }
+
+    private function validateAddress(array &$address, bool $shipping): void
+    {
+        $prefix = $shipping ? 'riskData.shipping.address.' : 'billingAddress.';
+        $country = $address['countryCode'];
+        if ($shipping) {
+            foreach (['address1', 'city', 'countryCode', 'postalCode'] as $field) {
+                if ($address[$field] === null || (is_string($address[$field]) && trim($address[$field]) === '')) {
+                    throw new BuilderException('Missing required ' . $prefix . $field . '.');
+                }
+            }
+        }
+        if ($country !== null) {
+            if (!is_string($country) || !preg_match('/^[A-Za-z]{2}$/D', $country)) {
+                throw new ArgumentException('Invalid ' . $prefix . 'countryCode.');
+            }
+            $country = strtoupper($country);
+            if (!in_array($country, array_column(IsoCountries::$allCountries, 'alpha2'), true)) {
+                throw new ArgumentException('Invalid ' . $prefix . 'countryCode.');
+            }
+            $address['countryCode'] = $country;
+        }
+        if (!$shipping && $country !== 'IE' &&
+            ($address['postalCode'] === null ||
+                (is_string($address['postalCode']) && trim($address['postalCode']) === ''))) {
+            throw new BuilderException('Missing required billingAddress.postalCode.');
+        } elseif (!$shipping && $country === 'IE' && is_string($address['postalCode']) &&
+            trim($address['postalCode']) === '') {
+            throw new ArgumentException('Invalid billingAddress.postalCode.');
+        }
+        foreach (['address1', 'address2', 'address3'] as $field) {
+            $min = $shipping && $field === 'address1' ? 1 : 0;
+            $this->validateOptionalString($address[$field], $prefix . $field, $min, $shipping ? 80 : 85);
+        }
+        $this->validateOptionalString($address['city'], $prefix . 'city', $shipping ? 1 : 0, 50);
+        $this->validateOptionalString($address['state'], $prefix . 'state', $shipping ? 1 : 0, $shipping ? 30 : 50);
+        $this->validateOptionalString($address['postalCode'], $prefix . 'postalCode', $shipping ? 1 : 0, 15);
+    }
+
+    private function validateOptionalString($value, string $field, int $min, int $max): void
+    {
+        if ($value !== null && (!is_string($value) || mb_strlen($value, 'UTF-8') < $min ||
+            mb_strlen($value, 'UTF-8') > $max)) {
+            throw new ArgumentException('Invalid ' . $field . '.');
+        }
+    }
+
+    private function validatePhoneNumber(string $phoneNumber): void
+    {
+        if (!preg_match('/^[0-9]{4,20}$/D', $phoneNumber)) {
+            throw new ArgumentException('Invalid riskData.transaction.phoneNumber.');
+        }
+    }
+
+    private function validateTransactionReference(string $reference): void
+    {
+        if (strlen($reference) > 64 ||
+            !preg_match('~^[a-zA-Z0-9_\\/!@#$%()*=.:;?\\[\\]{}\\x7e+\\-]+$~D', $reference)) {
+            throw new ArgumentException('Invalid transactionReference.');
+        }
     }
 
     private function validateRequiredFields(): void

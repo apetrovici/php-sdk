@@ -3,9 +3,15 @@
 namespace GlobalPayments\Api\Tests\Unit\Builders;
 
 use GlobalPayments\Api\Builders\AccessHppCreateTransactionBuilder;
+use GlobalPayments\Api\Entities\Address;
+use GlobalPayments\Api\Entities\Customer;
 use GlobalPayments\Api\Entities\Exceptions\ArgumentException;
 use GlobalPayments\Api\Entities\Exceptions\BuilderException;
+use GlobalPayments\Api\Entities\Exceptions\ApiException;
+use GlobalPayments\Api\Entities\Exceptions\UnsupportedTransactionException;
 use GlobalPayments\Api\Entities\WpAccess\ResultUrls;
+use GlobalPayments\Api\ServiceConfigs\Gateways\GpEcomConfig;
+use GlobalPayments\Api\ServicesContainer;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -65,15 +71,30 @@ class AccessHppCreateTransactionBuilderTest extends TestCase
         ];
     }
 
-    public function testExecuteThrowsUnsupportedTransactionExceptionWhenConfiguredGatewayIsNotAccessRequestGateway(): void
+    public function testExecuteThrowsApiExceptionForUnknownConfiguration(): void
     {
-        // Configure a name with a gateway that does not implement
-        // IAccessRequestGateway (none configured at all for this name).
         $builder = $this->validBuilder();
 
-        $this->expectException(\GlobalPayments\Api\Entities\Exceptions\ApiException::class);
+        $this->expectException(ApiException::class);
 
         $builder->execute('wp-access-unconfigured-name-' . uniqid());
+    }
+
+    public function testExecuteRejectsConfiguredNonAccessGateway(): void
+    {
+        $config = new GpEcomConfig();
+        $config->merchantId = 'synthetic-merchant';
+        $config->sharedSecret = 'synthetic-secret';
+        $name = 'non-access-' . uniqid();
+        ServicesContainer::configureService($config, $name);
+        try {
+            $this->validBuilder()->execute($name);
+            $this->fail('Expected non-Access gateway rejection.');
+        } catch (UnsupportedTransactionException $exception) {
+            $this->assertStringContainsString('does not support', $exception->getMessage());
+        } finally {
+            ServicesContainer::removeConfiguration($name);
+        }
     }
 
     public function testExecuteGeneratesCorrelationIdWhenNotSupplied(): void
@@ -340,11 +361,188 @@ class AccessHppCreateTransactionBuilderTest extends TestCase
 
     public function testWithTransactionReferencePreservesNonblankValue(): void
     {
-        $transactionReference = ' reference-123 ';
+        $transactionReference = 'reference-123';
         $builder = (new AccessHppCreateTransactionBuilder())
             ->withTransactionReference($transactionReference);
 
         $this->assertSame($transactionReference, $builder->transactionReference);
+    }
+
+    public function testReferenceContractBoundariesAndPublicFieldValidation(): void
+    {
+        foreach (['a', str_repeat('a', 64), 'A-_/!@#$%()*=.:;?[]{}~+9'] as $value) {
+            $builder = $this->validBuilder()->withTransactionReference($value);
+            $this->assertSame($value, $builder->transactionReference);
+        }
+        foreach ([str_repeat('a', 65), 'has space', 'a^b'] as $value) {
+            $builder = $this->validBuilder();
+            $builder->transactionReference = $value;
+            try {
+                $builder->execute('not-configured');
+                $this->fail('Invalid transactionReference was accepted.');
+            } catch (ArgumentException $exception) {
+                $this->assertStringContainsString('transactionReference', $exception->getMessage());
+            }
+        }
+        $this->expectException(ArgumentException::class);
+        $this->validBuilder()->withTransactionReference('has space');
+    }
+
+    public function testDirectEmptyReferenceIsMissing(): void
+    {
+        $builder = $this->validBuilder();
+        $builder->transactionReference = '';
+        $this->expectException(BuilderException::class);
+        $this->expectExceptionMessage('transactionReference');
+        $builder->execute('not-configured');
+    }
+
+    public function testAddressAndCustomerInputsAreSnapshots(): void
+    {
+        $billing = new Address();
+        $billing->countryCode = 'gb';
+        $billing->postalCode = 'SW1A 1AA';
+        $customer = new Customer();
+        $customer->firstName = 'Alex';
+        $builder = $this->validBuilder()->withBillingAddress($billing)->withCustomer($customer);
+        $billing->postalCode = 'changed';
+        $customer->firstName = 'changed';
+        $builder->validateHppRequest();
+        $inputs = $builder->getHppInputs();
+        $this->assertSame('SW1A 1AA', $inputs['billingAddress']['postalCode']);
+        $this->assertSame('GB', $inputs['billingAddress']['countryCode']);
+        $this->assertSame('gb', $billing->countryCode);
+        $this->assertSame('Alex', $inputs['customer']['firstName']);
+    }
+
+    /**
+     * @dataProvider billingProvider
+     */
+    #[DataProvider('billingProvider')]
+    public function testBillingPostalPolicy(?string $country, ?string $postal, ?string $exception): void
+    {
+        $billing = new Address();
+        $billing->countryCode = $country;
+        $billing->postalCode = $postal;
+        $builder = $this->validBuilder()->withBillingAddress($billing);
+        if ($exception !== null) {
+            $this->expectException($exception);
+            $this->expectExceptionMessage('billingAddress.postalCode');
+        }
+        $builder->validateHppRequest();
+        $this->assertTrue(true);
+    }
+
+    public static function billingProvider(): array
+    {
+        return [
+            ['ie', null, null],
+            ['IE', '', ArgumentException::class],
+            ['IE', '  ', ArgumentException::class],
+            ['GB', null, BuilderException::class],
+            ['GB', '', BuilderException::class],
+            ['GB', '  ', BuilderException::class],
+            [null, null, BuilderException::class],
+            [null, '', BuilderException::class],
+            [null, '  ', BuilderException::class],
+            [null, 'ABC', null],
+            ['GB', str_repeat('a', 15), null],
+            ['GB', str_repeat('a', 16), ArgumentException::class],
+        ];
+    }
+
+    public function testCountryCodesAreStrictlyValidated(): void
+    {
+        foreach (['GBR', 'ZZ', '12', ' g'] as $country) {
+            $address = new Address();
+            $address->countryCode = $country;
+            $address->postalCode = '12345';
+            try {
+                $this->validBuilder()->withBillingAddress($address)->validateHppRequest();
+                $this->fail('Invalid country was accepted.');
+            } catch (ArgumentException $exception) {
+                $this->assertStringContainsString('countryCode', $exception->getMessage());
+            }
+        }
+    }
+
+    public function testShippingRequiresFields(): void
+    {
+        foreach (['streetAddress1', 'city', 'countryCode', 'postalCode'] as $field) {
+            $address = new Address();
+            $address->streetAddress1 = '1 Example';
+            $address->city = 'London';
+            $address->countryCode = 'GB';
+            $address->postalCode = 'SW1A';
+            $address->$field = null;
+            try {
+                $this->validBuilder()->withShippingAddress($address)->execute('not-configured');
+                $this->fail('Missing shipping field was accepted.');
+            } catch (BuilderException $exception) {
+                $this->assertStringContainsString('riskData.shipping.address.', $exception->getMessage());
+            }
+        }
+    }
+
+    public function testPhoneValidation(): void
+    {
+        foreach (['1234', str_repeat('1', 20)] as $phone) {
+            $this->validBuilder()->withCustomerPhoneNumber($phone)->validateHppRequest();
+        }
+        foreach (['123', str_repeat('1', 21), '+441234', '12 34'] as $phone) {
+            try {
+                $this->validBuilder()->withCustomerPhoneNumber($phone);
+                $this->fail('Invalid phone was accepted.');
+            } catch (ArgumentException $exception) {
+                $this->assertStringContainsString('phoneNumber', $exception->getMessage());
+            }
+        }
+    }
+
+    public function testTypedAndRawFieldsConflictInEitherOrder(): void
+    {
+        foreach (['customer', 'shipping', 'phone'] as $input) {
+            foreach ([false, true] as $rawFirst) {
+                $builder = $this->validBuilder();
+                if ($rawFirst) {
+                    $builder->withAdditionalField('riskData', []);
+                }
+                if ($input === 'customer') {
+                    $builder->withCustomer(new Customer());
+                } elseif ($input === 'shipping') {
+                    $builder->withShippingAddress(new Address());
+                } else {
+                    $builder->withCustomerPhoneNumber('1234');
+                }
+                if (!$rawFirst) {
+                    $builder->withAdditionalField('riskData', []);
+                }
+                try {
+                    $builder->execute('not-configured');
+                    $this->fail('Conflicting riskData was accepted.');
+                } catch (ArgumentException $exception) {
+                    $this->assertStringContainsString('riskData', $exception->getMessage());
+                }
+            }
+        }
+        foreach ([false, true] as $rawFirst) {
+            $billing = new Address();
+            $billing->postalCode = '12345';
+            $builder = $this->validBuilder();
+            if ($rawFirst) {
+                $builder->withAdditionalField('billingAddress', []);
+            }
+            $builder->withBillingAddress($billing);
+            if (!$rawFirst) {
+                $builder->withAdditionalField('billingAddress', []);
+            }
+            try {
+                $builder->execute('not-configured');
+                $this->fail('Conflicting billingAddress was accepted.');
+            } catch (ArgumentException $exception) {
+                $this->assertStringContainsString('billingAddress', $exception->getMessage());
+            }
+        }
     }
 
     /**

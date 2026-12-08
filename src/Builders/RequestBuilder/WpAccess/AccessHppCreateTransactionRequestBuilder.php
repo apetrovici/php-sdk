@@ -21,7 +21,8 @@ class AccessHppCreateTransactionRequestBuilder implements IRequestBuilder
     {
         if (!$builder instanceof AccessHppCreateTransactionBuilder) {
             throw new ArgumentException(
-                'AccessHppCreateTransactionRequestBuilder can only build requests for AccessHppCreateTransactionBuilder.'
+                'AccessHppCreateTransactionRequestBuilder can only build requests for '
+                . 'AccessHppCreateTransactionBuilder.'
             );
         }
 
@@ -31,6 +32,7 @@ class AccessHppCreateTransactionRequestBuilder implements IRequestBuilder
             );
         }
 
+        $builder->validateHppRequest();
         $required = [
             'merchant' => ['entity' => $builder->merchantEntity],
             'narrative' => ['line1' => $builder->narrativeLine1],
@@ -41,8 +43,50 @@ class AccessHppCreateTransactionRequestBuilder implements IRequestBuilder
             ],
         ];
 
-        $body = array_merge($builder->additionalFields, $required);
-        $body = ArrayUtils::array_remove_empty($body);
+        $inputs = $builder->getHppInputs();
+        $typed = [];
+        if ($inputs['billingAddress'] !== null) {
+            $typed['billingAddress'] = array_filter(
+                $inputs['billingAddress'],
+                static fn ($value) => $value !== null
+            );
+        }
+        if ($inputs['shippingAddress'] !== null) {
+            $typed['riskData']['shipping']['address'] = array_filter(
+                $inputs['shippingAddress'],
+                static fn ($value) => $value !== null
+            );
+        }
+        if ($inputs['customer'] !== null) {
+            if ($inputs['customer']['email'] !== null) {
+                $typed['riskData']['account']['email'] = $inputs['customer']['email'];
+            }
+            foreach (['firstName', 'lastName'] as $name) {
+                if ($inputs['customer'][$name] !== null) {
+                    $typed['riskData']['transaction'][$name] = $inputs['customer'][$name];
+                }
+            }
+        }
+        if ($inputs['customerPhoneNumber'] !== null) {
+            $typed['riskData']['transaction']['phoneNumber'] = $inputs['customerPhoneNumber'];
+        }
+        if ($inputs['threeDSEnabled'] === false) {
+            $typed['threeDS'] = ['type' => 'disabled'];
+        }
+        if ($inputs['tokenCreation'] === true) {
+            $typed['createToken'] = ['type' => 'worldpay'];
+            foreach (['tokenOptIn' => 'optIn', 'tokenNamespace' => 'namespace',
+                'tokenDescription' => 'description'] as $input => $field) {
+                if ($inputs[$input] !== null) {
+                    $typed['createToken'][$field] = $inputs[$input];
+                }
+            }
+        }
+        if ($inputs['customerAgreement'] !== null) {
+            $typed['customerAgreement'] = $inputs['customerAgreement'];
+        }
+        $body = ArrayUtils::array_remove_empty(array_merge($builder->additionalFields, $required));
+        $body = array_merge($body, $typed);
         $json = json_encode($body, JSON_UNESCAPED_SLASHES);
 
         $headers = [

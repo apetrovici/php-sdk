@@ -44,4 +44,26 @@ class WpAccessMappingTest extends TestCase
 
         WpAccessMapping::mapCreateTransactionResponse('not-json');
     }
+
+    public function testMapsEachOptionalLinkIndependently(): void
+    {
+        $redirect = WpAccessMapping::mapCreateTransactionResponse('{"url":"https://example.test/hpp"}');
+        $this->assertSame('https://example.test/hpp', $redirect->redirectUrl);
+        $this->assertNull($redirect->selfLink);
+        $query = WpAccessMapping::mapCreateTransactionResponse('{"_links":{"self":{"href":"https://example.test/query"}}}');
+        $this->assertSame('https://example.test/query', $query->selfLink);
+        $this->assertNull($query->redirectUrl);
+    }
+
+    public function testThrowsApiExceptionForNonObjectJson(): void
+    {
+        foreach (['null', '[]', '1', '"text"', 'true'] as $json) {
+            try {
+                WpAccessMapping::mapCreateTransactionResponse($json);
+                $this->fail('Expected non-object JSON to be rejected.');
+            } catch (ApiException $exception) {
+                $this->assertStringContainsString('JSON', $exception->getMessage());
+            }
+        }
+    }
 }

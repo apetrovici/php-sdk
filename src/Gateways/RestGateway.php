@@ -16,14 +16,14 @@ abstract class RestGateway extends Gateway
     }
     
     /**
-     * 
-     * @param mixed $verb 
-     * @param mixed $endpoint 
-     * @param mixed $data 
-     * @param null|array $queryStringParams 
-     * @return string 
-     * @throws Exception 
-     * @throws GatewayException 
+     *
+     * @param mixed $verb
+     * @param mixed $endpoint
+     * @param mixed $data
+     * @param null|array $queryStringParams
+     * @return string
+     * @throws Exception
+     * @throws GatewayException
      */
     protected function doTransaction(
         $verb,
@@ -68,13 +68,18 @@ abstract class RestGateway extends Gateway
                 throw new GatewayException(sprintf('Status Code: %s', $response->statusCode));
             }
 
+            if ($this instanceof WpAccessConnector && !is_object($error)) {
+                throw new GatewayException(sprintf('Status Code: %s', $response->statusCode));
+            }
+
             if ($this->isGpApi()) {
                 $gatewayException = new GatewayException(
                     sprintf(
                         'Status Code: %s - %s',
                         $error->error_code,
                         isset($error->detailed_error_description) ?
-                            $error->detailed_error_description : (isset($error->detailed_error_code) ? $error->detailed_error_code : (string)$error)
+                            $error->detailed_error_description :
+                            (isset($error->detailed_error_code) ? $error->detailed_error_code : (string)$error)
                     ),
                     (!empty($error->detailed_error_code) ? $error->detailed_error_code : null)
                 );
@@ -87,14 +92,15 @@ abstract class RestGateway extends Gateway
                     $this->requestLogger->responseError($gatewayException, $response->header);
                 }
                 throw $gatewayException;
-            } else if ($this->isTransactionApi()) {
+            } elseif ($this->isTransactionApi()) {
                 if (isset($error) && isset($error->detail)) {
                     $gatewayException = new GatewayException(
                         sprintf(
                             'Status Code: %s - %s',
                             $error->code,
                             isset($error->detail) && isset($error->detail[0]->description) ?
-                                $error->detail[0]->description : (isset($error->message) ? $error->message : (string)$error)
+                                $error->detail[0]->description :
+                                (isset($error->message) ? $error->message : (string)$error)
                         ),
                         (!empty($error->code) ? $error->code : null)
                     );
