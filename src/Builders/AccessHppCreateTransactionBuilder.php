@@ -18,7 +18,7 @@ use GlobalPayments\Api\Utils\GenerationUtils;
  * operation (`POST /payment_pages`).
  *
  * Less common optional top-level objects (fraud, fundsTransfer, hostedCustomization,
- * hostedProperties, locale, paymentInstrument, riskData and settlement) are accepted
+ * hostedProperties, locale, paymentInstrument and riskData) are accepted
  * via `withAdditionalField()` as a
  * deliberate simplification instead of a dedicated setter per nested object;
  * this builder does not validate their internal structure.
@@ -42,6 +42,7 @@ class AccessHppCreateTransactionBuilder extends BaseBuilder
     private ?array $customer = null;
     private ?string $customerPhoneNumber = null;
     private ?bool $threeDSEnabled = null;
+    private ?bool $autoSettlement = null;
     private ?bool $tokenCreation = null;
     private ?string $tokenOptIn = null;
     private ?string $tokenNamespace = null;
@@ -141,6 +142,12 @@ class AccessHppCreateTransactionBuilder extends BaseBuilder
     public function withThreeDS(bool $enabled): self
     {
         $this->threeDSEnabled = $enabled;
+        return $this;
+    }
+
+    public function withAutoSettlement(bool $enabled): self
+    {
+        $this->autoSettlement = $enabled;
         return $this;
     }
 
@@ -301,6 +308,9 @@ class AccessHppCreateTransactionBuilder extends BaseBuilder
         if ($this->threeDSEnabled !== null && array_key_exists('threeDS', $this->additionalFields)) {
             throw new ArgumentException('threeDS cannot be supplied as both typed and additional fields.');
         }
+        if ($this->autoSettlement !== null && array_key_exists('settlement', $this->additionalFields)) {
+            throw new ArgumentException('settlement cannot be supplied as both typed and additional fields.');
+        }
         if (($this->tokenCreation !== null || $this->tokenOptIn !== null ||
             $this->tokenNamespace !== null || $this->tokenDescription !== null) &&
             array_key_exists('createToken', $this->additionalFields)) {
@@ -335,6 +345,7 @@ class AccessHppCreateTransactionBuilder extends BaseBuilder
             'customer' => $this->customer,
             'customerPhoneNumber' => $this->customerPhoneNumber,
             'threeDSEnabled' => $this->threeDSEnabled,
+            'autoSettlement' => $this->autoSettlement,
             'tokenCreation' => $this->tokenCreation,
             'tokenOptIn' => $this->tokenOptIn,
             'tokenNamespace' => $this->tokenNamespace,

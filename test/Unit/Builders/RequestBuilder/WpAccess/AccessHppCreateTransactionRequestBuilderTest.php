@@ -221,6 +221,47 @@ class AccessHppCreateTransactionRequestBuilderTest extends TestCase
         $this->assertArrayNotHasKey('threeDS', $this->flagBody($builder->withThreeDS(true)));
     }
 
+    public function testAutoSettlementMapsBothValuesAndOmitsUnset(): void
+    {
+        $builder = $this->flagBuilder();
+        $this->assertArrayNotHasKey('settlement', $this->flagBody($builder));
+        $this->assertSame($builder, $builder->withAutoSettlement(false));
+        $this->assertSame(['auto' => false], $this->flagBody($builder)['settlement']);
+        $this->assertSame(['auto' => true], $this->flagBody($builder->withAutoSettlement(true))['settlement']);
+        $this->assertSame(['auto' => false], $this->flagBody($builder->withAutoSettlement(false))['settlement']);
+    }
+
+    public function testRawSettlementRemainsAvailableWithoutTypedAutoSettlement(): void
+    {
+        foreach ([false, true] as $enabled) {
+            $settlement = ['auto' => $enabled, 'cancelOn' => ['cvcNotMatched' => 'disabled']];
+            $body = $this->flagBody($this->flagBuilder()->withAdditionalField('settlement', $settlement));
+            $this->assertSame($settlement, $body['settlement']);
+        }
+    }
+
+    public function testTypedAutoSettlementConflictsWithRawSettlementInBothOrders(): void
+    {
+        foreach ([false, true] as $enabled) {
+            foreach ([false, true] as $rawFirst) {
+                $builder = $this->flagBuilder();
+                if ($rawFirst) {
+                    $builder->withAdditionalField('settlement', ['cancelOn' => ['cvcNotMatched' => 'disabled']]);
+                }
+                $builder->withAutoSettlement($enabled);
+                if (!$rawFirst) {
+                    $builder->withAdditionalField('settlement', ['cancelOn' => ['cvcNotMatched' => 'disabled']]);
+                }
+                try {
+                    $this->requestBuilder->buildRequest($builder, $this->config);
+                    $this->fail('Expected settlement conflict.');
+                } catch (ArgumentException $exception) {
+                    $this->assertStringContainsString('settlement', $exception->getMessage());
+                }
+            }
+        }
+    }
+
     public function testTokenFlagRetainsOptionsAndMapsValuesUnchanged(): void
     {
         $builder = $this->flagBuilder()

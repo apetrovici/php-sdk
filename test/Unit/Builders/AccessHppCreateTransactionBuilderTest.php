@@ -567,6 +567,17 @@ class AccessHppCreateTransactionBuilderTest extends TestCase
         }
     }
 
+    public function testAutoSettlementConflictIsRejectedBeforeGatewayLookup(): void
+    {
+        $builder = $this->validBuilder()
+            ->withAutoSettlement(false)
+            ->withAdditionalField('settlement', ['auto' => false]);
+
+        $this->expectException(ArgumentException::class);
+        $this->expectExceptionMessage('settlement cannot be supplied as both typed and additional fields.');
+        $builder->execute('not-configured');
+    }
+
     /**
      * @dataProvider invalidAmountProvider
      */

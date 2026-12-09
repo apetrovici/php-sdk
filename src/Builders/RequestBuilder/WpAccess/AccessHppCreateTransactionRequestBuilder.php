@@ -68,6 +68,9 @@ class AccessHppCreateTransactionRequestBuilder implements IRequestBuilder
         if ($inputs['threeDSEnabled'] === false) {
             $typed['threeDS'] = ['type' => 'disabled'];
         }
+        if ($inputs['autoSettlement'] !== null) {
+            $typed['settlement'] = ['auto' => $inputs['autoSettlement']];
+        }
         if ($inputs['tokenCreation'] === true) {
             $typed['createToken'] = ['type' => 'worldpay'];
             foreach (['tokenOptIn' => 'optIn', 'tokenNamespace' => 'namespace',
