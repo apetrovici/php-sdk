@@ -60,7 +60,7 @@ class WpAccessConfig extends GatewayConfig
 
     public function validate(): void
     {
-        parent::validate();
+        $this->validated = false;
 
         if ($this->environment !== Environment::TEST &&
             $this->environment !== Environment::PRODUCTION) {
@@ -74,5 +74,6 @@ class WpAccessConfig extends GatewayConfig
                 'WP Access requires both username and password (HTTP Basic Auth credentials).'
             );
         }
+        parent::validate();
     }
 }

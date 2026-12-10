@@ -4,6 +4,8 @@ namespace GlobalPayments\Api\Tests\Unit\Builders\RequestBuilder\WpAccess;
 
 use GlobalPayments\Api\Builders\AccessHppCreateTransactionBuilder;
 use GlobalPayments\Api\Builders\ManagementBuilder;
+use GlobalPayments\Api\Entities\Address;
+use GlobalPayments\Api\Entities\Customer;
 use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\AccessHppCreateTransactionRequestBuilder;
 use GlobalPayments\Api\Entities\WpAccessRequest;
 use GlobalPayments\Api\Entities\Enums\TransactionType;
@@ -72,6 +74,9 @@ class AccessHppCreateTransactionRequestBuilderTest extends TestCase
         $this->assertSame('EUR', $body['value']['currency']);
         $this->assertArrayNotHasKey('description', $body);
         $this->assertArrayNotHasKey('resultURLs', $body);
+        $this->assertArrayNotHasKey('hostedProperties', $body);
+        $this->assertArrayNotHasKey('hostedCustomization', $body);
+        $this->assertCount(4, $body);
     }
 
     public function testBuildRequestOmitsUserAgentHeaderWhenNotSupplied(): void
@@ -104,6 +109,245 @@ class AccessHppCreateTransactionRequestBuilderTest extends TestCase
 
         $body = json_decode($request->requestBody, true);
         $this->assertSame('https://example.test/success', $body['resultURLs']['successURL']);
+    }
+
+    public function testBuildRequestMapsTypedOrderAndPreservesExplicitCustomization(): void
+    {
+        $billing = new Address();
+        $billing->streetAddress1 = '1 Billing Road';
+        $billing->countryCode = 'gb';
+        $billing->postalCode = 'SW1A 1AA';
+        $billing->province = 'Greater London';
+        $billing->state = 'unused';
+        $shipping = new Address();
+        $shipping->streetAddress1 = '2 Shipping Road';
+        $shipping->city = 'Dublin';
+        $shipping->countryCode = 'ie';
+        $shipping->postalCode = 'D01';
+        $shipping->state = 'Leinster';
+        $customer = new Customer();
+        $customer->firstName = 'Alex';
+        $customer->lastName = 'Example';
+        $customer->email = 'alex@example.test';
+        $builder = (new AccessHppCreateTransactionBuilder())
+            ->withMerchantEntity('merchant')
+            ->withNarrativeLine1('shop')
+            ->withTransactionReference('ref')
+            ->withAmount(250)
+            ->withCurrency('gbp')
+            ->withCorrelationId('correlation')
+            ->withBillingAddress($billing)
+            ->withShippingAddress($shipping)
+            ->withCustomer($customer)
+            ->withCustomerPhoneNumber('441234567890')
+            ->withAdditionalField('hostedProperties', ['showFooter' => 'true'])
+            ->withAdditionalField('hostedCustomization', ['color' => '#FFFFFF']);
+        $billing->streetAddress1 = 'changed';
+        $shipping->city = 'changed';
+        $body = json_decode($this->requestBuilder->buildRequest($builder, $this->config)->requestBody, true);
+        $this->assertEquals([
+            'merchant' => ['entity' => 'merchant'],
+            'narrative' => ['line1' => 'shop'],
+            'transactionReference' => 'ref',
+            'value' => ['amount' => 250, 'currency' => 'GBP'],
+            'billingAddress' => [
+                'address1' => '1 Billing Road', 'state' => 'Greater London',
+                'postalCode' => 'SW1A 1AA', 'countryCode' => 'GB',
+            ],
+            'riskData' => [
+                'shipping' => ['address' => [
+                    'address1' => '2 Shipping Road', 'city' => 'Dublin',
+                    'state' => 'Leinster', 'postalCode' => 'D01', 'countryCode' => 'IE',
+                ]],
+                'account' => ['email' => 'alex@example.test'],
+                'transaction' => ['firstName' => 'Alex', 'lastName' => 'Example', 'phoneNumber' => '441234567890'],
+            ],
+            'hostedProperties' => ['showFooter' => 'true'],
+            'hostedCustomization' => ['color' => '#FFFFFF'],
+        ], $body);
+        $this->assertSame('gb', $billing->countryCode);
+        $this->assertSame('ie', $shipping->countryCode);
+    }
+
+    public function testTypedSchemaValidEmptyOptionalAddressFieldsArePreserved(): void
+    {
+        $billing = new Address();
+        $billing->countryCode = 'IE';
+        $billing->streetAddress2 = '';
+        $shipping = new Address();
+        $shipping->streetAddress1 = '1 Example';
+        $shipping->streetAddress2 = '';
+        $shipping->city = 'Dublin';
+        $shipping->countryCode = 'IE';
+        $shipping->postalCode = 'D01';
+        $builder = (new AccessHppCreateTransactionBuilder())
+            ->withMerchantEntity('merchant')
+            ->withNarrativeLine1('shop')
+            ->withTransactionReference('ref')
+            ->withAmount(250)
+            ->withCurrency('EUR')
+            ->withCorrelationId('correlation')
+            ->withBillingAddress($billing)
+            ->withShippingAddress($shipping);
+
+        $body = json_decode($this->requestBuilder->buildRequest($builder, $this->config)->requestBody, true);
+        $this->assertSame('', $body['billingAddress']['address2']);
+        $this->assertSame('', $body['riskData']['shipping']['address']['address2']);
+        $this->assertArrayNotHasKey('postalCode', $body['billingAddress']);
+    }
+
+    private function flagBuilder(): AccessHppCreateTransactionBuilder
+    {
+        return (new AccessHppCreateTransactionBuilder())
+            ->withMerchantEntity('merchant')
+            ->withNarrativeLine1('shop')
+            ->withTransactionReference('ref')
+            ->withAmount(250)
+            ->withCurrency('EUR')
+            ->withCorrelationId('correlation');
+    }
+
+    private function flagBody(AccessHppCreateTransactionBuilder $builder): array
+    {
+        return json_decode($this->requestBuilder->buildRequest($builder, $this->config)->requestBody, true);
+    }
+
+    public function testThreeDSFlagControlsOnlyExplicitDisable(): void
+    {
+        $builder = $this->flagBuilder();
+        $this->assertArrayNotHasKey('threeDS', $this->flagBody($builder));
+        $this->assertArrayNotHasKey('threeDS', $this->flagBody($builder->withThreeDS(true)));
+        $this->assertSame(['type' => 'disabled'], $this->flagBody($builder->withThreeDS(false))['threeDS']);
+        $this->assertArrayNotHasKey('threeDS', $this->flagBody($builder->withThreeDS(true)));
+    }
+
+    public function testAutoSettlementMapsBothValuesAndOmitsUnset(): void
+    {
+        $builder = $this->flagBuilder();
+        $this->assertArrayNotHasKey('settlement', $this->flagBody($builder));
+        $this->assertSame($builder, $builder->withAutoSettlement(false));
+        $this->assertSame(['auto' => false], $this->flagBody($builder)['settlement']);
+        $this->assertSame(['auto' => true], $this->flagBody($builder->withAutoSettlement(true))['settlement']);
+        $this->assertSame(['auto' => false], $this->flagBody($builder->withAutoSettlement(false))['settlement']);
+    }
+
+    public function testRawSettlementRemainsAvailableWithoutTypedAutoSettlement(): void
+    {
+        foreach ([false, true] as $enabled) {
+            $settlement = ['auto' => $enabled, 'cancelOn' => ['cvcNotMatched' => 'disabled']];
+            $body = $this->flagBody($this->flagBuilder()->withAdditionalField('settlement', $settlement));
+            $this->assertSame($settlement, $body['settlement']);
+        }
+    }
+
+    public function testTypedAutoSettlementConflictsWithRawSettlementInBothOrders(): void
+    {
+        foreach ([false, true] as $enabled) {
+            foreach ([false, true] as $rawFirst) {
+                $builder = $this->flagBuilder();
+                if ($rawFirst) {
+                    $builder->withAdditionalField('settlement', ['cancelOn' => ['cvcNotMatched' => 'disabled']]);
+                }
+                $builder->withAutoSettlement($enabled);
+                if (!$rawFirst) {
+                    $builder->withAdditionalField('settlement', ['cancelOn' => ['cvcNotMatched' => 'disabled']]);
+                }
+                try {
+                    $this->requestBuilder->buildRequest($builder, $this->config);
+                    $this->fail('Expected settlement conflict.');
+                } catch (ArgumentException $exception) {
+                    $this->assertStringContainsString('settlement', $exception->getMessage());
+                }
+            }
+        }
+    }
+
+    public function testTokenFlagRetainsOptionsAndMapsValuesUnchanged(): void
+    {
+        $builder = $this->flagBuilder()
+            ->withTokenOptIn('')
+            ->withTokenNamespace('shopper')
+            ->withTokenDescription('description');
+        $this->assertArrayNotHasKey('createToken', $this->flagBody($builder));
+        $this->assertArrayNotHasKey('createToken', $this->flagBody($builder->withTokenCreation(false)));
+        $body = $this->flagBody($builder->withTokenCreation(true));
+        $this->assertSame([
+            'type' => 'worldpay', 'optIn' => '', 'namespace' => 'shopper', 'description' => 'description',
+        ], $body['createToken']);
+        $this->assertArrayNotHasKey('createToken', $this->flagBody($builder->withTokenCreation(false)));
+        $this->assertSame('shopper', $this->flagBody($builder->withTokenCreation(true))['createToken']['namespace']);
+    }
+
+    public function testTokenOptInsAndMissingOptInAreNotValidated(): void
+    {
+        $builder = $this->flagBuilder()->withTokenCreation(true);
+        $this->assertSame(['type' => 'worldpay'], $this->flagBody($builder)['createToken']);
+        foreach (['ASK', 'SILENT', 'NOTIFY', 'invalid'] as $optIn) {
+            $this->assertSame($optIn, $this->flagBody($builder->withTokenOptIn($optIn))['createToken']['optIn']);
+        }
+    }
+
+    public function testCustomerAgreementIsUnvalidatedAndTypedValueTakesPrecedence(): void
+    {
+        $builder = $this->flagBuilder()->withAdditionalField('customerAgreement', ['type' => 'raw']);
+        $this->assertSame(['type' => 'raw'], $this->flagBody($builder)['customerAgreement']);
+        $builder->withCustomerAgreement('', 'invalid');
+        $this->assertSame(['type' => '', 'storedCardUsage' => 'invalid'], $this->flagBody($builder)['customerAgreement']);
+    }
+
+    public function testRawFieldsRemainAvailableWithoutTypedInputs(): void
+    {
+        $body = $this->flagBody($this->flagBuilder()
+            ->withAdditionalField('threeDS', ['type' => 'disabled'])
+            ->withAdditionalField('createToken', ['type' => 'worldpay', 'optIn' => 'ASK']));
+        $this->assertSame(['type' => 'disabled'], $body['threeDS']);
+        $this->assertSame(['type' => 'worldpay', 'optIn' => 'ASK'], $body['createToken']);
+    }
+
+    public function testTypedFlagsAndTokenOptionsConflictWithRawFieldsInBothOrders(): void
+    {
+        foreach (['threeDSEnabled', 'threeDSDisabled', 'tokenEnabled', 'tokenDisabled',
+            'tokenOptIn', 'tokenNamespace', 'tokenDescription'] as $input) {
+            foreach ([false, true] as $rawFirst) {
+                $builder = $this->flagBuilder();
+                $field = strpos($input, 'threeDS') === 0 ? 'threeDS' : 'createToken';
+                if ($rawFirst) {
+                    $builder->withAdditionalField($field, []);
+                }
+                switch ($input) {
+                    case 'threeDSEnabled':
+                        $builder->withThreeDS(true);
+                        break;
+                    case 'threeDSDisabled':
+                        $builder->withThreeDS(false);
+                        break;
+                    case 'tokenEnabled':
+                        $builder->withTokenCreation(true);
+                        break;
+                    case 'tokenDisabled':
+                        $builder->withTokenCreation(false);
+                        break;
+                    case 'tokenOptIn':
+                        $builder->withTokenOptIn('');
+                        break;
+                    case 'tokenNamespace':
+                        $builder->withTokenNamespace('');
+                        break;
+                    case 'tokenDescription':
+                        $builder->withTokenDescription('');
+                        break;
+                }
+                if (!$rawFirst) {
+                    $builder->withAdditionalField($field, []);
+                }
+                try {
+                    $this->requestBuilder->buildRequest($builder, $this->config);
+                    $this->fail('Expected conflict for ' . $field);
+                } catch (ArgumentException $exception) {
+                    $this->assertStringContainsString($field, $exception->getMessage());
+                }
+            }
+        }
     }
 
     /**

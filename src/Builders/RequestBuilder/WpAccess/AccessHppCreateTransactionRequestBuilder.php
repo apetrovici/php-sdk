@@ -4,6 +4,7 @@ namespace GlobalPayments\Api\Builders\RequestBuilder\WpAccess;
 
 use GlobalPayments\Api\Builders\AccessHppCreateTransactionBuilder;
 use GlobalPayments\Api\Builders\BaseBuilder;
+use GlobalPayments\Api\Entities\Address;
 use GlobalPayments\Api\Entities\WpAccessRequest;
 use GlobalPayments\Api\Entities\Exceptions\ArgumentException;
 use GlobalPayments\Api\Entities\Exceptions\UnsupportedTransactionException;
@@ -21,7 +22,8 @@ class AccessHppCreateTransactionRequestBuilder implements IRequestBuilder
     {
         if (!$builder instanceof AccessHppCreateTransactionBuilder) {
             throw new ArgumentException(
-                'AccessHppCreateTransactionRequestBuilder can only build requests for AccessHppCreateTransactionBuilder.'
+                'AccessHppCreateTransactionRequestBuilder can only build requests for '
+                . 'AccessHppCreateTransactionBuilder.'
             );
         }
 
@@ -31,6 +33,7 @@ class AccessHppCreateTransactionRequestBuilder implements IRequestBuilder
             );
         }
 
+        $builder->validateHppRequest();
         $required = [
             'merchant' => ['entity' => $builder->merchantEntity],
             'narrative' => ['line1' => $builder->narrativeLine1],
@@ -41,8 +44,47 @@ class AccessHppCreateTransactionRequestBuilder implements IRequestBuilder
             ],
         ];
 
-        $body = array_merge($builder->additionalFields, $required);
-        $body = ArrayUtils::array_remove_empty($body);
+        $inputs = $builder->getHppInputs();
+        $typed = [];
+        if ($inputs['billingAddress'] !== null) {
+            $typed['billingAddress'] = $this->mapAddress($inputs['billingAddress']);
+        }
+        if ($inputs['shippingAddress'] !== null) {
+            $typed['riskData']['shipping']['address'] = $this->mapAddress($inputs['shippingAddress']);
+        }
+        if ($inputs['customer'] !== null) {
+            if ($inputs['customer']['email'] !== null) {
+                $typed['riskData']['account']['email'] = $inputs['customer']['email'];
+            }
+            foreach (['firstName', 'lastName'] as $name) {
+                if ($inputs['customer'][$name] !== null) {
+                    $typed['riskData']['transaction'][$name] = $inputs['customer'][$name];
+                }
+            }
+        }
+        if ($inputs['customerPhoneNumber'] !== null) {
+            $typed['riskData']['transaction']['phoneNumber'] = $inputs['customerPhoneNumber'];
+        }
+        if ($inputs['threeDSEnabled'] === false) {
+            $typed['threeDS'] = ['type' => 'disabled'];
+        }
+        if ($inputs['autoSettlement'] !== null) {
+            $typed['settlement'] = ['auto' => $inputs['autoSettlement']];
+        }
+        if ($inputs['tokenCreation'] === true) {
+            $typed['createToken'] = ['type' => 'worldpay'];
+            foreach (['tokenOptIn' => 'optIn', 'tokenNamespace' => 'namespace',
+                'tokenDescription' => 'description'] as $input => $field) {
+                if ($inputs[$input] !== null) {
+                    $typed['createToken'][$field] = $inputs[$input];
+                }
+            }
+        }
+        if ($inputs['customerAgreement'] !== null) {
+            $typed['customerAgreement'] = $inputs['customerAgreement'];
+        }
+        $body = ArrayUtils::array_remove_empty(array_merge($builder->additionalFields, $required));
+        $body = array_merge($body, $typed);
         $json = json_encode($body, JSON_UNESCAPED_SLASHES);
 
         $headers = [
@@ -53,6 +95,19 @@ class AccessHppCreateTransactionRequestBuilder implements IRequestBuilder
         }
 
         return new WpAccessRequest('POST', '/payment_pages', $json, null, $headers);
+    }
+
+    private function mapAddress(Address $address): array
+    {
+        return array_filter([
+            'address1' => $address->streetAddress1,
+            'address2' => $address->streetAddress2,
+            'address3' => $address->streetAddress3,
+            'city' => $address->city,
+            'state' => $address->getProvince(),
+            'postalCode' => $address->postalCode,
+            'countryCode' => $address->countryCode,
+        ], static fn ($value) => $value !== null);
     }
 
     public function buildRequestFromJson(mixed $jsonRequest, mixed $config): mixed

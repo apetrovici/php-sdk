@@ -8,6 +8,7 @@ use GlobalPayments\Api\Entities\Enums\GatewayProvider;
 use GlobalPayments\Api\Entities\Enums\ReportType;
 use GlobalPayments\Api\Entities\Enums\ServiceEndpoints;
 use GlobalPayments\Api\Entities\Exceptions\ConfigurationException;
+use GlobalPayments\Api\Entities\Exceptions\ApiException;
 use GlobalPayments\Api\Entities\Exceptions\UnsupportedTransactionException;
 use GlobalPayments\Api\Gateways\WpAccessConnector;
 use GlobalPayments\Api\ServiceConfigs\Gateways\WpAccessConfig;
@@ -140,5 +141,66 @@ class WpAccessConfigTest extends TestCase
         $this->expectException(UnsupportedTransactionException::class);
 
         $client->processReport($builder);
+    }
+
+    public function testFailedValidationCannotBeBypassedOnRetry(): void
+    {
+        $name = 'wp-access-retry-' . uniqid();
+        $config = new WpAccessConfig();
+        for ($i = 0; $i < 2; $i++) {
+            try {
+                ServicesContainer::configureService($config, $name);
+                $this->fail('Expected missing credentials to be rejected.');
+            } catch (ConfigurationException $exception) {
+                $this->assertFalse($config->validated);
+            }
+            try {
+                ServicesContainer::instance()->getClient($name);
+                $this->fail('Invalid configuration was registered.');
+            } catch (ApiException $exception) {
+                $this->assertStringContainsString('not been configured', $exception->getMessage());
+            }
+        }
+        $config->username = 'synthetic-user';
+        $config->password = 'synthetic-pass';
+        ServicesContainer::configureService($config, $name);
+        $this->assertInstanceOf(WpAccessConnector::class, ServicesContainer::instance()->getClient($name));
+        $config->environment = 'INVALID';
+        try {
+            $config->validate();
+            $this->fail('Expected invalid environment to be rejected.');
+        } catch (ConfigurationException $exception) {
+            $this->assertFalse($config->validated);
+        } finally {
+            ServicesContainer::removeConfiguration($name);
+        }
+    }
+
+    public function testInvalidEnvironmentCannotBeBypassedOnRetry(): void
+    {
+        $name = 'wp-access-environment-retry-' . uniqid();
+        $config = $this->syntheticConfig();
+        $config->environment = 'INVALID';
+        try {
+            for ($i = 0; $i < 2; $i++) {
+                try {
+                    ServicesContainer::configureService($config, $name);
+                    $this->fail('Expected invalid environment to be rejected.');
+                } catch (ConfigurationException $exception) {
+                    $this->assertFalse($config->validated);
+                }
+                try {
+                    ServicesContainer::instance()->getClient($name);
+                    $this->fail('Invalid configuration was registered.');
+                } catch (ApiException $exception) {
+                    $this->assertStringContainsString('not been configured', $exception->getMessage());
+                }
+            }
+            $config->environment = Environment::TEST;
+            ServicesContainer::configureService($config, $name);
+            $this->assertInstanceOf(WpAccessConnector::class, ServicesContainer::instance()->getClient($name));
+        } finally {
+            ServicesContainer::removeConfiguration($name);
+        }
     }
 }
