@@ -4,6 +4,7 @@ namespace GlobalPayments\Api\Entities\Exceptions;
 
 class MessageException extends ApiException
 {
+    public ?string $rawResponse = null;
     /**
      * A message to/from the device caused an error.
      *

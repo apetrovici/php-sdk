@@ -373,7 +373,8 @@ class WpAccessConnectorTest extends TestCase
         $this->assertSame('https://example.test/query', $response->selfLink);
         $this->assertSame('POST', $connector->capturedVerb);
         $this->assertSame('/payment_pages', $connector->capturedEndpoint);
-        $this->assertSame('correlation', $connector->headers['WP-CorrelationId']);
+        $this->assertSame('correlation', $connector->capturedHeaders['WP-CorrelationId']);
+        $this->assertArrayNotHasKey('WP-CorrelationId', $connector->headers);
         $this->assertSame('Basic ' . base64_encode('synthetic-user:synthetic-pass'), $connector->headers['Authorization']);
         $this->assertSame('application/vnd.worldpay.payment_pages-v1.hal+json', $connector->headers['Accept']);
         $this->assertSame('ref', json_decode($connector->capturedBody, true)['transactionReference']);
@@ -447,12 +448,14 @@ class TestWpAccessConnector extends WpAccessConnector
     public string $capturedVerb = '';
     public string $capturedEndpoint = '';
     public string $capturedBody = '';
+    public array $capturedHeaders = [];
 
     protected function sendRequest($verb, $endpoint, $data = null, ?array $queryStringParams = null)
     {
         $this->capturedVerb = $verb;
         $this->capturedEndpoint = $endpoint;
         $this->capturedBody = $data;
+        $this->capturedHeaders = $this->headers;
         $response = new GatewayResponse();
         $response->statusCode = $this->responseStatus;
         $response->rawResponse = $this->responseBody;

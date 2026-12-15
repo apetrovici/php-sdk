@@ -6,6 +6,7 @@ use Exception;
 use GlobalPayments\Api\Entities\Enums\Environment;
 use GlobalPayments\Api\Entities\IRequestLogger;
 use GlobalPayments\Api\Entities\IWebProxy;
+use GlobalPayments\Api\Entities\Exceptions\GatewayException;
 
 abstract class Gateway
 {
@@ -54,6 +55,8 @@ abstract class Gateway
 
     public array $maskedRequestData;
 
+    protected bool $secureWpQuery = false;
+
     /**
      * @param string $contentType
      *
@@ -91,6 +94,23 @@ abstract class Gateway
         ?array $queryStringParams = null
     ) {
         try {
+            if ($this->secureWpQuery && !empty($this->curlOptions)) {
+                $allowedOptions = [];
+                foreach ([
+                    'CURLOPT_TIMEOUT', 'CURLOPT_CONNECTTIMEOUT', 'CURLOPT_TIMEOUT_MS', 'CURLOPT_CONNECTTIMEOUT_MS',
+                    'CURLOPT_CAINFO', 'CURLOPT_CAPATH', 'CURLOPT_LOW_SPEED_LIMIT', 'CURLOPT_LOW_SPEED_TIME',
+                    'CURLOPT_TCP_KEEPALIVE', 'CURLOPT_TCP_KEEPIDLE', 'CURLOPT_TCP_KEEPINTVL', 'CURLOPT_IPRESOLVE',
+                ] as $optionName) {
+                    if (defined($optionName)) {
+                        $allowedOptions[] = constant($optionName);
+                    }
+                }
+                foreach (array_keys($this->curlOptions) as $option) {
+                    if (!in_array($option, $allowedOptions, true)) {
+                        throw new GatewayException('Unsupported cURL option for secure WP Access queries.');
+                    }
+                }
+            }
             $queryString = $this->buildQueryString($queryStringParams);
             $request = curl_init($this->serviceUrl . $endpoint . $queryString);
 
@@ -101,7 +121,11 @@ abstract class Gateway
                 if (!empty($data) && !empty($this->maskedRequestData) && $this->environment === Environment::PRODUCTION) {
                     $dataLogged = $this->maskSensitiveData($data);
                 }
-                $this->requestLogger->requestSent($verb, $this->serviceUrl . $endpoint . $queryString,  $headers, null,  $dataLogged);
+                if ($this->secureWpQuery) {
+                    $this->requestLogger->requestSent($verb, '/paymentQueries/[redacted]', [], null, null);
+                } else {
+                    $this->requestLogger->requestSent($verb, $this->serviceUrl . $endpoint . $queryString,  $headers, null,  $dataLogged);
+                }
             }
 
             curl_setopt($request, CURLOPT_CONNECTTIMEOUT, $this->timeout);
@@ -135,10 +159,20 @@ abstract class Gateway
             if ($this->curlOptions != null && !empty($this->curlOptions)) {
                 curl_setopt_array($request, $this->curlOptions);
             }
+            if ($this->secureWpQuery) {
+                curl_setopt($request, CURLOPT_FOLLOWLOCATION, false);
+            }
 
             $curlResponse = curl_exec($request);
             $curlInfo = curl_getinfo($request);
             $curlError = curl_errno($request);
+            $curlErrorMessage = curl_error($request);
+            if ($this->secureWpQuery && $curlResponse === false) {
+                $error = new GatewayException('Error occurred while communicating with WP Access.');
+                $error->curlErrorCode = $curlError;
+                $error->curlErrorMessage = $curlErrorMessage;
+                throw $error;
+            }
             $header_size = curl_getinfo($request, CURLINFO_HEADER_SIZE);
             $header = substr($curlResponse, 0, $header_size);
             $body = substr($curlResponse, $header_size);
@@ -149,11 +183,24 @@ abstract class Gateway
             $response->header = $header;
 
             if (isset($this->requestLogger)) {
-                $this->requestLogger->responseReceived($response);
+                if ($this->secureWpQuery) {
+                    $sanitized = clone $response;
+                    $sanitized->header = '';
+                    $sanitized->rawResponse = '';
+                    $this->requestLogger->responseReceived($sanitized);
+                } else {
+                    $this->requestLogger->responseReceived($response);
+                }
             }
 
             return $response;
         } catch (\Exception $e) {
+            if ($this->secureWpQuery) {
+                if ($e instanceof GatewayException) {
+                    throw $e;
+                }
+                throw new GatewayException('Error occurred while communicating with WP Access.', null, null, $e);
+            }
             throw new \Exception(
                 "Error occurred while communicating with gateway.",
                 $e->getCode(),

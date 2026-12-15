@@ -46,6 +46,14 @@ class WpAccessRequestTest extends TestCase
         $this->assertNull($request->queryParams['nullValue']);
     }
 
+    public function testRelativeEndpointPreservesOpaqueQueryWithUrl(): void
+    {
+        $target = '/paymentQueries/payments?cursor=https://example.test/a%2Fb';
+        $request = new WpAccessRequest('GET', $target);
+        $request->validate();
+        $this->assertSame($target, $request->endpoint);
+    }
+
     /**
      * @dataProvider bodyVariantProvider
      */
