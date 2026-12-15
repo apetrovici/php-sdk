@@ -7,9 +7,11 @@ use GlobalPayments\Api\Builders\ManagementBuilder;
 use GlobalPayments\Api\Builders\RequestBuilder\GpApi\GpApiManagementRequestBuilder;
 use GlobalPayments\Api\Builders\RequestBuilder\RequestBuilderFactory;
 use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\AccessHppCreateTransactionRequestBuilder;
+use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\WpAccessPaymentQueryRequestBuilder;
 use GlobalPayments\Api\Entities\Enums\GatewayProvider;
 use GlobalPayments\Api\Entities\Enums\TransactionType;
 use GlobalPayments\Api\PaymentMethods\TransactionReference;
+use GlobalPayments\Api\Services\WpAccessPaymentQueryService;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -65,7 +67,16 @@ class RequestBuilderFactoryTest extends TestCase
         $this->assertInstanceOf(AccessHppCreateTransactionRequestBuilder::class, $result);
     }
 
-    public function testWpAccessProviderSlotContainsExactlyOneRegisteredBuilder(): void
+    public function testWpAccessProviderRoutesQueries(): void
+    {
+        $result = $this->factory->getRequestBuilder(
+            WpAccessPaymentQueryService::byReference('reference'),
+            GatewayProvider::WP_ACCESS
+        );
+        $this->assertInstanceOf(WpAccessPaymentQueryRequestBuilder::class, $result);
+    }
+
+    public function testWpAccessProviderSlotContainsExpectedBuilders(): void
     {
         $reflection = new \ReflectionClass(RequestBuilderFactory::class);
         $processesProperty = $reflection->getProperty('processes');
@@ -74,9 +85,8 @@ class RequestBuilderFactoryTest extends TestCase
 
         $this->assertArrayHasKey(GatewayProvider::WP_ACCESS, $processes);
         $this->assertSame(
-            [AccessHppCreateTransactionRequestBuilder::class],
+            [AccessHppCreateTransactionRequestBuilder::class, WpAccessPaymentQueryRequestBuilder::class],
             $processes[GatewayProvider::WP_ACCESS]
         );
     }
 }
-

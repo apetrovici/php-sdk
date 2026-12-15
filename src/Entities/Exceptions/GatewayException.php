@@ -33,6 +33,11 @@ class GatewayException extends ApiException
     /** @var array<string,string>|null */
     public ?array $responseHeaders = null;
 
+    public ?string $rawResponse = null;
+    public ?string $responseParsingError = null;
+    public ?int $curlErrorCode = null;
+    public ?string $curlErrorMessage = null;
+
     /**
      * Instantiates a new object
      *

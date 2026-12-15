@@ -24,6 +24,9 @@ class WpAccessConfig extends GatewayConfig
      */
     public ?string $password = null;
 
+    /** Authenticated pagination sends credentials to the configured custom HTTPS origin. */
+    public bool $allowCustomOriginPagination = false;
+
     public function __construct()
     {
         $this->gatewayProvider = GatewayProvider::WP_ACCESS;

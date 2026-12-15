@@ -6,13 +6,17 @@ use GlobalPayments\Api\Builders\AuthorizationBuilder;
 use GlobalPayments\Api\Builders\BaseBuilder;
 use GlobalPayments\Api\Builders\ManagementBuilder;
 use GlobalPayments\Api\Builders\ReportBuilder;
+use GlobalPayments\Api\Builders\WpAccessPaymentQueryBuilder;
 use GlobalPayments\Api\Builders\RequestBuilder\RequestBuilderFactory;
+use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\WpAccessPaymentQueryRequestBuilder;
 use GlobalPayments\Api\Entities\WpAccessRequest;
 use GlobalPayments\Api\Entities\Enums\GatewayProvider;
 use GlobalPayments\Api\Entities\Exceptions\UnsupportedTransactionException;
+use GlobalPayments\Api\Entities\Exceptions\GatewayException;
 use GlobalPayments\Api\Mapping\WpAccessMapping;
 use GlobalPayments\Api\ServiceConfigs\Gateways\WpAccessConfig;
 use GlobalPayments\Api\Utils\ReleaseVersionUtils;
+use GlobalPayments\Api\Utils\WpAccessNextLinkValidator;
 
 /**
  * WP Access RestGateway connector.
@@ -22,9 +26,8 @@ use GlobalPayments\Api\Utils\ReleaseVersionUtils;
  * registered against `GatewayProvider::WP_ACCESS` and dispatched through the
  * standard `RequestBuilderFactory` pipeline (`processBuilderRequest()`).
  *
- * Every `IPaymentGateway` method remains unimplemented and fails predictably
- * with an `UnsupportedTransactionException`; only the HPP create-transaction
- * operation (dispatched via `processBuilderRequest()`) is implemented.
+ * The legacy `IPaymentGateway` methods remain unsupported. HPP creation and
+ * payment queries use the Access-specific builder dispatch.
  */
 class WpAccessConnector extends RestGateway implements IPaymentGateway, IAccessCapabilities, IAccessRequestGateway
 {
@@ -162,18 +165,91 @@ class WpAccessConnector extends RestGateway implements IPaymentGateway, IAccessC
         /** @var WpAccessRequest $request */
         $request = $requestBuilder->buildRequest($builder, $this->config);
 
-        foreach ($request->headers as $name => $value) {
-            $this->headers[$name] = $value;
+        $request->validate();
+        $headers = $this->headers;
+        $dynamicHeaders = $this->dynamicHeaders;
+        $contentType = $this->contentType;
+        $serviceUrl = $this->serviceUrl;
+        try {
+            if ($builder instanceof WpAccessPaymentQueryBuilder) {
+                if ($builder->getMode() === WpAccessPaymentQueryBuilder::NEXT) {
+                    $request->endpoint = WpAccessNextLinkValidator::relativeTarget(
+                        $builder->getValue(),
+                        $this->serviceUrl,
+                        $this->config
+                    );
+                    $this->serviceUrl = rtrim($this->serviceUrl, '/');
+                    $request->validate();
+                }
+                foreach (array_keys($this->headers) as $name) {
+                    if (in_array(strtolower($name), [
+                        'wp-correlationid', 'wp-correlation-id', 'host', 'authorization', 'accept', 'content-type'
+                    ], true)) {
+                        unset($this->headers[$name]);
+                    }
+                }
+                $this->headers['Authorization'] = 'Basic ' .
+                    base64_encode($this->config->username . ':' . $this->config->password);
+                foreach (array_keys($this->dynamicHeaders) as $name) {
+                    if (in_array(strtolower($name), [
+                        'wp-correlationid', 'wp-correlation-id', 'authorization', 'accept', 'content-type', 'host'
+                    ], true)) {
+                        unset($this->dynamicHeaders[$name]);
+                    }
+                }
+                $this->contentType = WpAccessPaymentQueryRequestBuilder::MEDIA_TYPE;
+                $this->secureWpQuery = true;
+            }
+            foreach ($request->headers as $name => $value) {
+                $this->headers[$name] = $value;
+            }
+            if ($builder instanceof WpAccessPaymentQueryBuilder) {
+                return $this->processPaymentQuery($builder, $request);
+            }
+            $rawResponse = $this->doTransaction(
+                $request->httpVerb,
+                $request->endpoint,
+                $request->requestBody,
+                $request->queryParams
+            );
+            return WpAccessMapping::mapCreateTransactionResponse($rawResponse);
+        } finally {
+            $this->headers = $headers;
+            $this->dynamicHeaders = $dynamicHeaders;
+            $this->contentType = $contentType;
+            $this->serviceUrl = $serviceUrl;
+            $this->secureWpQuery = false;
         }
+    }
 
-        $rawResponse = $this->doTransaction(
-            $request->httpVerb,
-            $request->endpoint,
-            $request->requestBody,
-            $request->queryParams
+    private function processPaymentQuery(WpAccessPaymentQueryBuilder $builder, WpAccessRequest $request): mixed
+    {
+        $response = $this->sendRequest($request->httpVerb, $request->endpoint, null, $request->queryParams);
+        $this->lastGatewayResponse = $response;
+        $headers = $this->parseHeaders($response->header ?? null);
+        if ($response->statusCode !== 200) {
+            $error = new GatewayException('WP Access payment query failed with HTTP status ' . $response->statusCode);
+            $error->httpStatusCode = $response->statusCode;
+            $error->responseHeaders = $headers;
+            $error->rawResponse = $response->rawResponse;
+            $body = json_decode($response->rawResponse);
+            if (json_last_error() !== JSON_ERROR_NONE) {
+                $error->responseParsingError = json_last_error_msg();
+            } elseif (is_object($body)) {
+                $error->errorCode = isset($body->errorName) && is_string($body->errorName) ? $body->errorName : null;
+                $error->responseMessage = isset($body->message) && is_string($body->message) ? $body->message : null;
+                $error->detailedErrorDescription = $error->responseMessage;
+            }
+            throw $error;
+        }
+        if ($builder->getMode() === WpAccessPaymentQueryBuilder::PAYMENT_ID) {
+            return WpAccessMapping::mapPaymentQueryDetail($response->rawResponse, $headers);
+        }
+        return WpAccessMapping::mapPaymentQueryPage(
+            $response->rawResponse,
+            $headers,
+            $builder->getMode() === WpAccessPaymentQueryBuilder::ARCHIVE
         );
-
-        return WpAccessMapping::mapCreateTransactionResponse($rawResponse);
     }
 
     private function assertSupportedManagementType(ManagementBuilder $builder): void

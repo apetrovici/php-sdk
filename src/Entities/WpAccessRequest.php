@@ -85,7 +85,8 @@ class WpAccessRequest
             );
         }
 
-        if (strpos($endpoint, '//') === 0 || strpos($endpoint, '://') !== false) {
+        $path = explode('?', $endpoint, 2)[0];
+        if (strpos($path, '//') === 0 || strpos($path, '://') !== false) {
             throw new ArgumentException(
                 'WpAccessRequest endpoint must be a relative path, not an absolute URL.'
             );
