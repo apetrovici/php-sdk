@@ -6,8 +6,10 @@ use GlobalPayments\Api\Builders\AuthorizationBuilder;
 use GlobalPayments\Api\Builders\BaseBuilder;
 use GlobalPayments\Api\Builders\ManagementBuilder;
 use GlobalPayments\Api\Builders\ReportBuilder;
+use GlobalPayments\Api\Builders\WpAccessCaptureBuilder;
 use GlobalPayments\Api\Builders\WpAccessPaymentQueryBuilder;
 use GlobalPayments\Api\Builders\RequestBuilder\RequestBuilderFactory;
+use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\WpAccessCaptureRequestBuilder;
 use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\WpAccessPaymentQueryRequestBuilder;
 use GlobalPayments\Api\Entities\WpAccessRequest;
 use GlobalPayments\Api\Entities\Enums\GatewayProvider;
@@ -16,6 +18,7 @@ use GlobalPayments\Api\Entities\Exceptions\GatewayException;
 use GlobalPayments\Api\Mapping\WpAccessMapping;
 use GlobalPayments\Api\ServiceConfigs\Gateways\WpAccessConfig;
 use GlobalPayments\Api\Utils\ReleaseVersionUtils;
+use GlobalPayments\Api\Utils\WpAccessCaptureLinkValidator;
 use GlobalPayments\Api\Utils\WpAccessNextLinkValidator;
 
 /**
@@ -26,8 +29,8 @@ use GlobalPayments\Api\Utils\WpAccessNextLinkValidator;
  * registered against `GatewayProvider::WP_ACCESS` and dispatched through the
  * standard `RequestBuilderFactory` pipeline (`processBuilderRequest()`).
  *
- * The legacy `IPaymentGateway` methods remain unsupported. HPP creation and
- * payment queries use the Access-specific builder dispatch.
+ * The legacy `IPaymentGateway` methods remain unsupported. HPP creation,
+ * payment queries and capture use the Access-specific builder dispatch.
  */
 class WpAccessConnector extends RestGateway implements IPaymentGateway, IAccessCapabilities, IAccessRequestGateway
 {
@@ -37,10 +40,8 @@ class WpAccessConnector extends RestGateway implements IPaymentGateway, IAccessC
      *
      * This set is intentionally empty: `IPaymentGateway` operations
      * (authorization, management, reporting, hosted serialization) are not
-     * delivered by this connector. The only operation this connector
-     * supports — creating an Access HPP transaction — is dispatched through
-     * the Access-specific `processBuilderRequest()` seam instead, via
-     * `AccessHppCreateTransactionBuilder`.
+     * delivered by this connector. Access-specific operations use the
+     * `processBuilderRequest()` seam instead.
      *
      * @var int[]
      */
@@ -170,6 +171,8 @@ class WpAccessConnector extends RestGateway implements IPaymentGateway, IAccessC
         $dynamicHeaders = $this->dynamicHeaders;
         $contentType = $this->contentType;
         $serviceUrl = $this->serviceUrl;
+        $secureWpQuery = $this->secureWpQuery;
+        $secureWpCapture = $this->secureWpCapture;
         try {
             if ($builder instanceof WpAccessPaymentQueryBuilder) {
                 if ($builder->getMode() === WpAccessPaymentQueryBuilder::NEXT) {
@@ -199,12 +202,55 @@ class WpAccessConnector extends RestGateway implements IPaymentGateway, IAccessC
                 }
                 $this->contentType = WpAccessPaymentQueryRequestBuilder::MEDIA_TYPE;
                 $this->secureWpQuery = true;
+                $this->secureWpCapture = false;
+            } elseif ($builder instanceof WpAccessCaptureBuilder) {
+                foreach ([$this->headers, $this->dynamicHeaders] as $headerSet) {
+                    foreach (array_keys($headerSet) as $name) {
+                        if (strtolower($name) === 'idempotency-key') {
+                            throw new UnsupportedTransactionException(
+                                'WP Access capture does not support idempotency headers.'
+                            );
+                        }
+                    }
+                }
+                $request->endpoint = WpAccessCaptureLinkValidator::relativeTarget(
+                    $request->endpoint,
+                    $this->serviceUrl,
+                    $this->config,
+                    $builder->getOperation()
+                );
+                $this->serviceUrl = rtrim($this->serviceUrl, '/');
+                $request->validate();
+                foreach (array_keys($this->headers) as $name) {
+                    if (in_array(strtolower($name), [
+                        'wp-correlationid', 'wp-correlation-id', 'host', 'authorization', 'accept', 'content-type',
+                        'content-length', 'transfer-encoding'
+                    ], true)) {
+                        unset($this->headers[$name]);
+                    }
+                }
+                foreach (array_keys($this->dynamicHeaders) as $name) {
+                    if (in_array(strtolower($name), [
+                        'wp-correlationid', 'wp-correlation-id', 'host', 'authorization', 'accept', 'content-type',
+                        'content-length', 'transfer-encoding'
+                    ], true)) {
+                        unset($this->dynamicHeaders[$name]);
+                    }
+                }
+                $this->headers['Authorization'] = 'Basic ' .
+                    base64_encode($this->config->username . ':' . $this->config->password);
+                $this->contentType = WpAccessCaptureRequestBuilder::MEDIA_TYPE;
+                $this->secureWpQuery = false;
+                $this->secureWpCapture = true;
             }
             foreach ($request->headers as $name => $value) {
                 $this->headers[$name] = $value;
             }
             if ($builder instanceof WpAccessPaymentQueryBuilder) {
                 return $this->processPaymentQuery($builder, $request);
+            }
+            if ($builder instanceof WpAccessCaptureBuilder) {
+                return $this->processCapture($request);
             }
             $rawResponse = $this->doTransaction(
                 $request->httpVerb,
@@ -218,8 +264,44 @@ class WpAccessConnector extends RestGateway implements IPaymentGateway, IAccessC
             $this->dynamicHeaders = $dynamicHeaders;
             $this->contentType = $contentType;
             $this->serviceUrl = $serviceUrl;
-            $this->secureWpQuery = false;
+            $this->secureWpQuery = $secureWpQuery;
+            $this->secureWpCapture = $secureWpCapture;
         }
+    }
+
+    private function processCapture(WpAccessRequest $request): mixed
+    {
+        $response = $this->sendRequest(
+            $request->httpVerb,
+            $request->endpoint,
+            $request->requestBody,
+            $request->queryParams
+        );
+        $this->lastGatewayResponse = $response;
+        $headers = $this->parseHeaders($response->header ?? null);
+        if ($response->statusCode === 202) {
+            return WpAccessMapping::mapCaptureResponse($response->rawResponse, $headers);
+        }
+
+        $error = new GatewayException('WP Access capture failed with HTTP status ' . $response->statusCode);
+        $error->httpStatusCode = $response->statusCode;
+        $error->responseHeaders = array_intersect_key($headers, array_flip([
+            'content-type', 'date', 'retry-after', 'wp-correlationid', 'wp-correlation-id',
+        ]));
+        $error->rawResponse = $response->rawResponse;
+        $body = json_decode($response->rawResponse);
+        if (json_last_error() !== JSON_ERROR_NONE) {
+            $error->responseParsingError = json_last_error_msg();
+        } elseif (is_object($body)) {
+            $error->errorCode = isset($body->errorName) && is_string($body->errorName) ? $body->errorName : null;
+            $error->responseMessage = isset($body->message) && is_string($body->message) ? $body->message : null;
+            $error->detailedErrorDescription = $error->responseMessage;
+            if (isset($body->validationErrors) && is_array($body->validationErrors)) {
+                $decoded = json_decode($response->rawResponse, true);
+                $error->validationErrors = $decoded['validationErrors'];
+            }
+        }
+        throw $error;
     }
 
     private function processPaymentQuery(WpAccessPaymentQueryBuilder $builder, WpAccessRequest $request): mixed

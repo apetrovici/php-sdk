@@ -56,6 +56,7 @@ abstract class Gateway
     public array $maskedRequestData;
 
     protected bool $secureWpQuery = false;
+    protected bool $secureWpCapture = false;
 
     /**
      * @param string $contentType
@@ -94,7 +95,7 @@ abstract class Gateway
         ?array $queryStringParams = null
     ) {
         try {
-            if ($this->secureWpQuery && !empty($this->curlOptions)) {
+            if (($this->secureWpQuery || $this->secureWpCapture) && !empty($this->curlOptions)) {
                 $allowedOptions = [];
                 foreach ([
                     'CURLOPT_TIMEOUT', 'CURLOPT_CONNECTTIMEOUT', 'CURLOPT_TIMEOUT_MS', 'CURLOPT_CONNECTTIMEOUT_MS',
@@ -107,7 +108,9 @@ abstract class Gateway
                 }
                 foreach (array_keys($this->curlOptions) as $option) {
                     if (!in_array($option, $allowedOptions, true)) {
-                        throw new GatewayException('Unsupported cURL option for secure WP Access queries.');
+                        throw new GatewayException($this->secureWpCapture
+                            ? 'Unsupported cURL option for secure WP Access capture.'
+                            : 'Unsupported cURL option for secure WP Access queries.');
                     }
                 }
             }
@@ -123,6 +126,8 @@ abstract class Gateway
                 }
                 if ($this->secureWpQuery) {
                     $this->requestLogger->requestSent($verb, '/paymentQueries/[redacted]', [], null, null);
+                } elseif ($this->secureWpCapture) {
+                    $this->requestLogger->requestSent($verb, '/payments/settlements/[redacted]', [], null, null);
                 } else {
                     $this->requestLogger->requestSent($verb, $this->serviceUrl . $endpoint . $queryString,  $headers, null,  $dataLogged);
                 }
@@ -159,7 +164,7 @@ abstract class Gateway
             if ($this->curlOptions != null && !empty($this->curlOptions)) {
                 curl_setopt_array($request, $this->curlOptions);
             }
-            if ($this->secureWpQuery) {
+            if ($this->secureWpQuery || $this->secureWpCapture) {
                 curl_setopt($request, CURLOPT_FOLLOWLOCATION, false);
             }
 
@@ -167,7 +172,7 @@ abstract class Gateway
             $curlInfo = curl_getinfo($request);
             $curlError = curl_errno($request);
             $curlErrorMessage = curl_error($request);
-            if ($this->secureWpQuery && $curlResponse === false) {
+            if (($this->secureWpQuery || $this->secureWpCapture) && $curlResponse === false) {
                 $error = new GatewayException('Error occurred while communicating with WP Access.');
                 $error->curlErrorCode = $curlError;
                 $error->curlErrorMessage = $curlErrorMessage;
@@ -183,7 +188,7 @@ abstract class Gateway
             $response->header = $header;
 
             if (isset($this->requestLogger)) {
-                if ($this->secureWpQuery) {
+                if ($this->secureWpQuery || $this->secureWpCapture) {
                     $sanitized = clone $response;
                     $sanitized->header = '';
                     $sanitized->rawResponse = '';
@@ -195,7 +200,7 @@ abstract class Gateway
 
             return $response;
         } catch (\Exception $e) {
-            if ($this->secureWpQuery) {
+            if ($this->secureWpQuery || $this->secureWpCapture) {
                 if ($e instanceof GatewayException) {
                     throw $e;
                 }
