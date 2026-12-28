@@ -25,6 +25,7 @@ use GlobalPayments\Api\Builders\RequestBuilder\TransactionApi\{
     TransactionApiAuthorizationRequestBuilder
 };
 use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\AccessHppCreateTransactionRequestBuilder;
+use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\WpAccessCaptureRequestBuilder;
 use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\WpAccessPaymentQueryRequestBuilder;
 
 use GlobalPayments\Api\Entities\Enums\GatewayProvider;
@@ -55,6 +56,7 @@ class RequestBuilderFactory
         ],
         GatewayProvider::WP_ACCESS => [
             AccessHppCreateTransactionRequestBuilder::class,
+            WpAccessCaptureRequestBuilder::class,
             WpAccessPaymentQueryRequestBuilder::class,
         ]
     ];

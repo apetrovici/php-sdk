@@ -6,6 +6,7 @@ use GlobalPayments\Api\Entities\WpAccess\AccessHPPResponse;
 use GlobalPayments\Api\Entities\Exceptions\ApiException;
 use GlobalPayments\Api\Entities\Exceptions\MessageException;
 use GlobalPayments\Api\Entities\WpAccess\WpAccessPaymentQueryPage;
+use GlobalPayments\Api\Entities\WpAccess\WpAccessTransaction;
 use GlobalPayments\Api\Entities\WpAccess\WpAccessTransactionSummary;
 
 /**
@@ -13,6 +14,44 @@ use GlobalPayments\Api\Entities\WpAccess\WpAccessTransactionSummary;
  */
 class WpAccessMapping
 {
+    public static function mapCaptureResponse(string $rawResponse, array $headers): WpAccessTransaction
+    {
+        $result = new WpAccessTransaction();
+        $result->httpStatusCode = 202;
+        $result->responseHeaders = $headers;
+        if ($rawResponse === '') {
+            return $result;
+        }
+        $data = json_decode($rawResponse);
+        if (json_last_error() !== JSON_ERROR_NONE || !is_object($data)) {
+            throw self::invalidCaptureResponse($rawResponse);
+        }
+        foreach (['paymentId', 'commandId'] as $name) {
+            if (property_exists($data, $name) && !is_string($data->$name)) {
+                throw self::invalidCaptureResponse($rawResponse);
+            }
+        }
+        if (property_exists($data, '_links') && !is_object($data->_links)) {
+            throw self::invalidCaptureResponse($rawResponse);
+        }
+        if (property_exists($data, 'paymentId')) {
+            $result->transactionId = $data->paymentId;
+        }
+        $result->commandId = $data->commandId ?? null;
+        if (property_exists($data, '_links')) {
+            $decoded = json_decode($rawResponse, true);
+            $result->links = $decoded['_links'];
+        }
+        return $result;
+    }
+
+    private static function invalidCaptureResponse(string $rawResponse): MessageException
+    {
+        $error = new MessageException('Invalid WP Access capture response after HTTP 202; settlement is not confirmed.');
+        $error->rawResponse = $rawResponse;
+        return $error;
+    }
+
     public static function mapPaymentQueryPage(
         string $rawResponse,
         array $headers,
