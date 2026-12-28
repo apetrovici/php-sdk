@@ -14,6 +14,73 @@ use GlobalPayments\Api\Entities\WpAccess\WpAccessTransactionSummary;
  */
 class WpAccessMapping
 {
+    public static function mapCancelResponse(string $rawResponse, array $headers): WpAccessTransaction
+    {
+        $result = new WpAccessTransaction();
+        $result->httpStatusCode = 202;
+        $result->responseHeaders = $headers;
+        if ($rawResponse === '') {
+            return $result;
+        }
+        $data = json_decode($rawResponse);
+        if (json_last_error() !== JSON_ERROR_NONE || !is_object($data) ||
+            (property_exists($data, '_links') && !is_object($data->_links))) {
+            throw self::invalidCancelResponse($rawResponse);
+        }
+        if (property_exists($data, '_links')) {
+            $decoded = json_decode($rawResponse, true);
+            $result->links = $decoded['_links'];
+        }
+        return $result;
+    }
+
+    private static function invalidCancelResponse(string $rawResponse): MessageException
+    {
+        $error = new MessageException(
+            'Invalid WP Access cancellation response after HTTP 202; cancellation is not confirmed.'
+        );
+        $error->rawResponse = $rawResponse;
+        return $error;
+    }
+
+    public static function mapRefundResponse(string $rawResponse, array $headers): WpAccessTransaction
+    {
+        $result = new WpAccessTransaction();
+        $result->httpStatusCode = 202;
+        $result->responseHeaders = $headers;
+        if ($rawResponse === '') {
+            return $result;
+        }
+        $data = json_decode($rawResponse);
+        if (json_last_error() !== JSON_ERROR_NONE || !is_object($data)) {
+            throw self::invalidRefundResponse($rawResponse);
+        }
+        foreach (['paymentId', 'commandId'] as $name) {
+            if (property_exists($data, $name) && !is_string($data->$name)) {
+                throw self::invalidRefundResponse($rawResponse);
+            }
+        }
+        if (property_exists($data, '_links') && !is_object($data->_links)) {
+            throw self::invalidRefundResponse($rawResponse);
+        }
+        if (property_exists($data, 'paymentId')) {
+            $result->transactionId = $data->paymentId;
+        }
+        $result->commandId = $data->commandId ?? null;
+        if (property_exists($data, '_links')) {
+            $decoded = json_decode($rawResponse, true);
+            $result->links = $decoded['_links'];
+        }
+        return $result;
+    }
+
+    private static function invalidRefundResponse(string $rawResponse): MessageException
+    {
+        $error = new MessageException('Invalid WP Access refund response after HTTP 202; refund is not confirmed.');
+        $error->rawResponse = $rawResponse;
+        return $error;
+    }
+
     public static function mapCaptureResponse(string $rawResponse, array $headers): WpAccessTransaction
     {
         $result = new WpAccessTransaction();

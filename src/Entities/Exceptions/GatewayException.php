@@ -37,11 +37,6 @@ class GatewayException extends ApiException
     public ?string $responseParsingError = null;
     public ?int $curlErrorCode = null;
     public ?string $curlErrorMessage = null;
-
-    public ?string $rawResponse = null;
-    public ?string $responseParsingError = null;
-    public ?int $curlErrorCode = null;
-    public ?string $curlErrorMessage = null;
     public ?array $validationErrors = null;
 
     /**
