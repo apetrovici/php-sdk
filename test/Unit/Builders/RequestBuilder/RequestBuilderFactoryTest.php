@@ -7,7 +7,11 @@ use GlobalPayments\Api\Builders\ManagementBuilder;
 use GlobalPayments\Api\Builders\RequestBuilder\GpApi\GpApiManagementRequestBuilder;
 use GlobalPayments\Api\Builders\RequestBuilder\RequestBuilderFactory;
 use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\AccessHppCreateTransactionRequestBuilder;
+use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\WpAccessCancelRequestBuilder;
+use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\WpAccessCaptureRequestBuilder;
 use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\WpAccessPaymentQueryRequestBuilder;
+use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\WpAccessRefundRequestBuilder;
+use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\WpAccessTokenRequestBuilder;
 use GlobalPayments\Api\Entities\Enums\GatewayProvider;
 use GlobalPayments\Api\Entities\Enums\TransactionType;
 use GlobalPayments\Api\PaymentMethods\TransactionReference;
@@ -85,7 +89,14 @@ class RequestBuilderFactoryTest extends TestCase
 
         $this->assertArrayHasKey(GatewayProvider::WP_ACCESS, $processes);
         $this->assertSame(
-            [AccessHppCreateTransactionRequestBuilder::class, WpAccessPaymentQueryRequestBuilder::class],
+            [
+                AccessHppCreateTransactionRequestBuilder::class,
+                WpAccessCancelRequestBuilder::class,
+                WpAccessCaptureRequestBuilder::class,
+                WpAccessPaymentQueryRequestBuilder::class,
+                WpAccessRefundRequestBuilder::class,
+                WpAccessTokenRequestBuilder::class,
+            ],
             $processes[GatewayProvider::WP_ACCESS]
         );
     }

@@ -59,6 +59,7 @@ abstract class Gateway
     protected bool $secureWpCapture = false;
     protected bool $secureWpRefund = false;
     protected bool $secureWpCancel = false;
+    protected bool $secureWpToken = false;
 
     /**
      * @param string $contentType
@@ -82,13 +83,13 @@ abstract class Gateway
     }
     
     /**
-     * 
-     * @param mixed $verb 
-     * @param mixed $endpoint 
-     * @param mixed $data 
-     * @param null|array $queryStringParams 
-     * @return GatewayResponse 
-     * @throws Exception 
+     *
+     * @param mixed $verb
+     * @param mixed $endpoint
+     * @param mixed $data
+     * @param null|array $queryStringParams
+     * @return GatewayResponse
+     * @throws Exception
      */
     protected function sendRequest(
         $verb,
@@ -97,7 +98,8 @@ abstract class Gateway
         ?array $queryStringParams = null
     ) {
         try {
-            if (($this->secureWpQuery || $this->secureWpCapture || $this->secureWpRefund || $this->secureWpCancel) &&
+            if (($this->secureWpQuery || $this->secureWpCapture || $this->secureWpRefund || $this->secureWpCancel ||
+                $this->secureWpToken) &&
                 !empty($this->curlOptions)) {
                 $allowedOptions = [];
                 foreach ([
@@ -111,6 +113,9 @@ abstract class Gateway
                 }
                 foreach (array_keys($this->curlOptions) as $option) {
                     if (!in_array($option, $allowedOptions, true)) {
+                        if ($this->secureWpToken) {
+                            throw new GatewayException('Unsupported cURL option for secure WP Access tokens.');
+                        }
                         if ($this->secureWpCancel) {
                             throw new GatewayException('Unsupported cURL option for secure WP Access cancellation.');
                         }
@@ -130,10 +135,13 @@ abstract class Gateway
 
             if (isset($this->requestLogger)) {
                 $dataLogged = $data;
-                if (!empty($data) && !empty($this->maskedRequestData) && $this->environment === Environment::PRODUCTION) {
+                $isProduction = $this->environment === Environment::PRODUCTION;
+                if (!empty($data) && !empty($this->maskedRequestData) && $isProduction) {
                     $dataLogged = $this->maskSensitiveData($data);
                 }
-                if ($this->secureWpQuery) {
+                if ($this->secureWpToken) {
+                    $this->requestLogger->requestSent($verb, '/tokens/[redacted]', [], null, null);
+                } elseif ($this->secureWpQuery) {
                     $this->requestLogger->requestSent($verb, '/paymentQueries/[redacted]', [], null, null);
                 } elseif ($this->secureWpCapture) {
                     $this->requestLogger->requestSent($verb, '/payments/settlements/[redacted]', [], null, null);
@@ -154,7 +162,13 @@ abstract class Gateway
                         null
                     );
                 } else {
-                    $this->requestLogger->requestSent($verb, $this->serviceUrl . $endpoint . $queryString,  $headers, null,  $dataLogged);
+                    $this->requestLogger->requestSent(
+                        $verb,
+                        $this->serviceUrl . $endpoint . $queryString,
+                        $headers,
+                        null,
+                        $dataLogged
+                    );
                 }
             }
 
@@ -173,7 +187,12 @@ abstract class Gateway
             if (!empty($this->webProxy)) {
                 curl_setopt($request, CURLOPT_PROXY, $this->webProxy->uri);
                 if (!empty($this->webProxy->username) && !empty($this->webProxy->password)) {
-                    curl_setopt($request, CURLOPT_PROXYUSERPWD, $this->webProxy->username . ':', $this->webProxy->password);
+                    curl_setopt(
+                        $request,
+                        CURLOPT_PROXYUSERPWD,
+                        $this->webProxy->username . ':',
+                        $this->webProxy->password
+                    );
                 }
             }
 
@@ -189,7 +208,8 @@ abstract class Gateway
             if ($this->curlOptions != null && !empty($this->curlOptions)) {
                 curl_setopt_array($request, $this->curlOptions);
             }
-            if ($this->secureWpQuery || $this->secureWpCapture || $this->secureWpRefund || $this->secureWpCancel) {
+            if ($this->secureWpQuery || $this->secureWpCapture || $this->secureWpRefund || $this->secureWpCancel ||
+                $this->secureWpToken) {
                 curl_setopt($request, CURLOPT_FOLLOWLOCATION, false);
             }
 
@@ -197,7 +217,8 @@ abstract class Gateway
             $curlInfo = curl_getinfo($request);
             $curlError = curl_errno($request);
             $curlErrorMessage = curl_error($request);
-            if (($this->secureWpQuery || $this->secureWpCapture || $this->secureWpRefund || $this->secureWpCancel) &&
+            if (($this->secureWpQuery || $this->secureWpCapture || $this->secureWpRefund || $this->secureWpCancel ||
+                $this->secureWpToken) &&
                 $curlResponse === false) {
                 $error = new GatewayException('Error occurred while communicating with WP Access.');
                 $error->curlErrorCode = $curlError;
@@ -214,7 +235,8 @@ abstract class Gateway
             $response->header = $header;
 
             if (isset($this->requestLogger)) {
-                if ($this->secureWpQuery || $this->secureWpCapture || $this->secureWpRefund || $this->secureWpCancel) {
+                if ($this->secureWpQuery || $this->secureWpCapture || $this->secureWpRefund || $this->secureWpCancel ||
+                $this->secureWpToken) {
                     $sanitized = clone $response;
                     $sanitized->header = '';
                     $sanitized->rawResponse = '';
@@ -226,7 +248,8 @@ abstract class Gateway
 
             return $response;
         } catch (\Exception $e) {
-            if ($this->secureWpQuery || $this->secureWpCapture || $this->secureWpRefund || $this->secureWpCancel) {
+            if ($this->secureWpQuery || $this->secureWpCapture || $this->secureWpRefund || $this->secureWpCancel ||
+                $this->secureWpToken) {
                 if ($e instanceof GatewayException) {
                     throw $e;
                 }
@@ -245,7 +268,7 @@ abstract class Gateway
         $json = $this->xmlToJson($data, $isXML);
         foreach ($this->maskedRequestData as $key => $value) {
             $val = $json;
-            foreach($fields = explode('.', $key) as $k => $item) {
+            foreach ($fields = explode('.', $key) as $k => $item) {
                 if ($k == count($fields) -1 && isset($val->{$item})) {
                     $val->{$item} = $value;
                     break;
@@ -258,7 +281,6 @@ abstract class Gateway
         }
 
         return $isXML === true ? $json->asXML() : json_encode($json);
-
     }
 
     public function xmlToJson($data, &$isXML = false)

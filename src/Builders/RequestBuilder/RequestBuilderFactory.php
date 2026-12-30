@@ -3,32 +3,27 @@
 namespace GlobalPayments\Api\Builders\RequestBuilder;
 
 use GlobalPayments\Api\Builders\BaseBuilder;
-use GlobalPayments\Api\Builders\RequestBuilder\GpApi\{
-    GpApiAuthorizationRequestBuilder,
-    GpApiFileProcessingRequestBuilder,
-    GpApiManagementRequestBuilder,
-    GpApiMiCRequestBuilder,
-    GpApiPayFacRequestBuilder,
-    GpApiRecurringRequestBuilder,
-    GpApiReportRequestBuilder,
-    GpApiSecureRequestBuilder
-};
-use GlobalPayments\Api\Builders\RequestBuilder\GpEcom\{
-    GpEcomAuthorizationRequestBuilder,
-    GpEcomManagementRequestBuilder,
-    GpEcomRecurringRequestBuilder,
-    GpEcomReportRequestBuilder
-};
-use GlobalPayments\Api\Builders\RequestBuilder\TransactionApi\{
-    TransactionApiReportRequestBuilder,
-    TransactionApiManagementRequestBuilder,
-    TransactionApiAuthorizationRequestBuilder
-};
+use GlobalPayments\Api\Builders\RequestBuilder\GpApi\GpApiAuthorizationRequestBuilder;
+use GlobalPayments\Api\Builders\RequestBuilder\GpApi\GpApiFileProcessingRequestBuilder;
+use GlobalPayments\Api\Builders\RequestBuilder\GpApi\GpApiManagementRequestBuilder;
+use GlobalPayments\Api\Builders\RequestBuilder\GpApi\GpApiMiCRequestBuilder;
+use GlobalPayments\Api\Builders\RequestBuilder\GpApi\GpApiPayFacRequestBuilder;
+use GlobalPayments\Api\Builders\RequestBuilder\GpApi\GpApiRecurringRequestBuilder;
+use GlobalPayments\Api\Builders\RequestBuilder\GpApi\GpApiReportRequestBuilder;
+use GlobalPayments\Api\Builders\RequestBuilder\GpApi\GpApiSecureRequestBuilder;
+use GlobalPayments\Api\Builders\RequestBuilder\GpEcom\GpEcomAuthorizationRequestBuilder;
+use GlobalPayments\Api\Builders\RequestBuilder\GpEcom\GpEcomManagementRequestBuilder;
+use GlobalPayments\Api\Builders\RequestBuilder\GpEcom\GpEcomRecurringRequestBuilder;
+use GlobalPayments\Api\Builders\RequestBuilder\GpEcom\GpEcomReportRequestBuilder;
+use GlobalPayments\Api\Builders\RequestBuilder\TransactionApi\TransactionApiReportRequestBuilder;
+use GlobalPayments\Api\Builders\RequestBuilder\TransactionApi\TransactionApiManagementRequestBuilder;
+use GlobalPayments\Api\Builders\RequestBuilder\TransactionApi\TransactionApiAuthorizationRequestBuilder;
 use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\AccessHppCreateTransactionRequestBuilder;
 use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\WpAccessCancelRequestBuilder;
 use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\WpAccessCaptureRequestBuilder;
 use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\WpAccessPaymentQueryRequestBuilder;
 use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\WpAccessRefundRequestBuilder;
+use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\WpAccessTokenRequestBuilder;
 
 use GlobalPayments\Api\Entities\Enums\GatewayProvider;
 
@@ -62,6 +57,7 @@ class RequestBuilderFactory
             WpAccessCaptureRequestBuilder::class,
             WpAccessPaymentQueryRequestBuilder::class,
             WpAccessRefundRequestBuilder::class,
+            WpAccessTokenRequestBuilder::class,
         ]
     ];
 

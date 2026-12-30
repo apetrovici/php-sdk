@@ -20,6 +20,8 @@ use GlobalPayments\Api\ServiceConfigs\Gateways\GpApiConfig;
 use GlobalPayments\Api\ServiceConfigs\Gateways\WpAccessConfig;
 use GlobalPayments\Api\Services\WpAccessPaymentQueryService;
 use GlobalPayments\Api\ServicesContainer;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 
 class WpAccessCaptureConnectorTest extends TestCase
@@ -224,6 +226,8 @@ class WpAccessCaptureConnectorTest extends TestCase
      * @runInSeparateProcess
      * @preserveGlobalState disabled
      */
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     public function testTransportLogsAreRedactedWithoutSendingNetworkTraffic(): void
     {
         eval('namespace GlobalPayments\Api\Gateways;
@@ -253,6 +257,8 @@ class WpAccessCaptureConnectorTest extends TestCase
      * @runInSeparateProcess
      * @preserveGlobalState disabled
      */
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     public function testTransportFailurePreservesDiagnosticsWithoutRetry(): void
     {
         eval('namespace GlobalPayments\Api\Gateways;

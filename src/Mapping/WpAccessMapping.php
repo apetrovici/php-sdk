@@ -6,6 +6,9 @@ use GlobalPayments\Api\Entities\WpAccess\AccessHPPResponse;
 use GlobalPayments\Api\Entities\Exceptions\ApiException;
 use GlobalPayments\Api\Entities\Exceptions\MessageException;
 use GlobalPayments\Api\Entities\WpAccess\WpAccessPaymentQueryPage;
+use GlobalPayments\Api\Entities\WpAccess\WpAccessToken;
+use GlobalPayments\Api\Entities\WpAccess\WpAccessTokenDeleteResult;
+use GlobalPayments\Api\Entities\WpAccess\WpAccessTokenList;
 use GlobalPayments\Api\Entities\WpAccess\WpAccessTransaction;
 use GlobalPayments\Api\Entities\WpAccess\WpAccessTransactionSummary;
 
@@ -114,7 +117,9 @@ class WpAccessMapping
 
     private static function invalidCaptureResponse(string $rawResponse): MessageException
     {
-        $error = new MessageException('Invalid WP Access capture response after HTTP 202; settlement is not confirmed.');
+        $error = new MessageException(
+            'Invalid WP Access capture response after HTTP 202; settlement is not confirmed.'
+        );
         $error->rawResponse = $rawResponse;
         return $error;
     }
@@ -258,6 +263,139 @@ class WpAccessMapping
      *
      * @return AccessHPPResponse
      */
+    private const TOKEN_HEADERS = ['content-type', 'date', 'retry-after', 'wp-correlationid', 'wp-correlation-id'];
+
+    public static function filterTokenHeaders(array $headers): array
+    {
+        return array_intersect_key($headers, array_flip(self::TOKEN_HEADERS));
+    }
+
+    public static function mapTokenResponse(string $rawResponse, array $headers): WpAccessToken
+    {
+        $token = self::mapToken(self::tokenObject($rawResponse));
+        $token->responseHeaders = self::filterTokenHeaders($headers);
+        return $token;
+    }
+
+    public static function mapTokenListResponse(string $rawResponse, array $headers): WpAccessTokenList
+    {
+        $data = self::tokenObject($rawResponse);
+        if (!isset($data->_embedded) || !is_object($data->_embedded) ||
+            !isset($data->_embedded->tokens) || !is_array($data->_embedded->tokens)) {
+            throw self::invalidTokenResponse();
+        }
+        $list = new WpAccessTokenList();
+        foreach ($data->_embedded->tokens as $item) {
+            if (!is_object($item)) {
+                throw self::invalidTokenResponse();
+            }
+            $list->tokens[] = self::mapToken($item);
+        }
+        $list->responseHeaders = self::filterTokenHeaders($headers);
+        return $list;
+    }
+
+    public static function mapTokenDeleteResponse(array $headers): WpAccessTokenDeleteResult
+    {
+        return new WpAccessTokenDeleteResult(204, self::filterTokenHeaders($headers));
+    }
+
+    private static function tokenObject(string $rawResponse): object
+    {
+        $data = json_decode($rawResponse);
+        if (json_last_error() !== JSON_ERROR_NONE || !is_object($data)) {
+            throw self::invalidTokenResponse();
+        }
+        return $data;
+    }
+
+    private static function mapToken(object $data): WpAccessToken
+    {
+        if (!isset($data->_links) || !is_object($data->_links)) {
+            throw self::invalidTokenResponse();
+        }
+        $token = new WpAccessToken();
+        $token->tokenId = self::tokenString($data, 'tokenId');
+        if ($token->tokenId !== null && !preg_match('/\A[0-9A-HJ-NP-Z]{15,21}\z/D', $token->tokenId)) {
+            throw self::invalidTokenResponse();
+        }
+        $token->description = self::tokenString($data, 'description');
+        $token->tokenExpiryDateTime = self::tokenString($data, 'tokenExpiryDateTime');
+        $token->namespace = self::tokenString($data, 'namespace');
+
+        if (property_exists($data, 'tokenPaymentInstrument')) {
+            if (!is_object($data->tokenPaymentInstrument)) {
+                throw self::invalidTokenResponse();
+            }
+            $token->tokenType = self::tokenString($data->tokenPaymentInstrument, 'type');
+            $token->tokenHref = self::tokenString($data->tokenPaymentInstrument, 'href');
+        }
+        if (property_exists($data->_links, 'tokens:token')) {
+            $link = $data->_links->{'tokens:token'};
+            if (!is_object($link)) {
+                throw self::invalidTokenResponse();
+            }
+            $token->tokenLinkHref = self::tokenString($link, 'href');
+        }
+
+        if (!property_exists($data, 'paymentInstrument')) {
+            return $token;
+        }
+        $instrument = $data->paymentInstrument;
+        if (!is_object($instrument)) {
+            throw self::invalidTokenResponse();
+        }
+        $type = self::tokenString($instrument, 'type');
+        $token->paymentInstrumentType = $type;
+        $isMasked = $type === 'card/masked';
+        $isNetwork = in_array($type, ['card/network', 'card/network+masked'], true);
+        if (!$isMasked && !$isNetwork) {
+            return $token;
+        }
+        $token->brand = self::tokenString($instrument, 'brand');
+        $token->last4Digits = self::tokenString($instrument, 'last4Digits');
+        if ($token->last4Digits !== null && strlen($token->last4Digits) !== 4) {
+            throw self::invalidTokenResponse();
+        }
+        $expiry = null;
+        if (property_exists($instrument, 'cardExpiryDate')) {
+            $expiry = $instrument->cardExpiryDate;
+            if (!is_object($expiry) ||
+                (property_exists($expiry, 'month') &&
+                    (!is_int($expiry->month) || $expiry->month < 1 || $expiry->month > 12)) ||
+                (property_exists($expiry, 'year') && (!is_int($expiry->year) || $expiry->year > 9999))) {
+                throw self::invalidTokenResponse();
+            }
+        }
+        $month = $expiry->month ?? null;
+        $year = $expiry->year ?? null;
+        if ($isMasked) {
+            $token->cardExpiryMonth = $month;
+            $token->cardExpiryYear = $year;
+        } else {
+            $token->networkType = self::tokenString($instrument, 'networkType');
+            $token->networkTokenExpiryMonth = $month;
+            $token->networkTokenExpiryYear = $year;
+        }
+        return $token;
+    }
+
+    private static function tokenString(object $data, string $name): ?string
+    {
+        if (!property_exists($data, $name)) {
+            return null;
+        }
+        if (!is_string($data->$name)) {
+            throw self::invalidTokenResponse();
+        }
+        return $data->$name;
+    }
+
+    private static function invalidTokenResponse(): MessageException
+    {
+        return new MessageException('Invalid WP Access token response.');
+    }
+
     public static function mapCreateTransactionResponse(string $rawResponse): AccessHPPResponse
     {
         $parsed = json_decode($rawResponse);
