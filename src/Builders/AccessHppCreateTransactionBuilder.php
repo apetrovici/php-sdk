@@ -12,6 +12,7 @@ use GlobalPayments\Api\Entities\WpAccess\ResultUrls;
 use GlobalPayments\Api\Gateways\IAccessRequestGateway;
 use GlobalPayments\Api\ServicesContainer;
 use GlobalPayments\Api\Utils\GenerationUtils;
+use GlobalPayments\Api\Utils\WpAccessUserAgentFormatter;
 
 /**
  * Fluent builder for the Worldpay Access HPP "Create a new transaction"
@@ -192,8 +193,18 @@ class AccessHppCreateTransactionBuilder extends BaseBuilder
         return $this;
     }
 
+    /**
+     * Replaces the whole `User-Agent` header for this request only; the next
+     * request sends the configured value again. The value is sent as given
+     * (not cleaned or truncated).
+     *
+     * @throws ArgumentException When the value contains a control character (including tab) or DEL.
+     */
     public function withUserAgent(string $userAgent): self
     {
+        if (WpAccessUserAgentFormatter::containsControlCharacters($userAgent)) {
+            throw new ArgumentException('User-Agent must not contain control characters.');
+        }
         $this->userAgent = $userAgent;
         return $this;
     }

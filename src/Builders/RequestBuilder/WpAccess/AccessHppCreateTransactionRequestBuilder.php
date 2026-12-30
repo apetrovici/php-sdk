@@ -11,6 +11,7 @@ use GlobalPayments\Api\Entities\Exceptions\UnsupportedTransactionException;
 use GlobalPayments\Api\Entities\IRequestBuilder;
 use GlobalPayments\Api\ServiceConfigs\Gateways\WpAccessConfig;
 use GlobalPayments\Api\Utils\ArrayUtils;
+use GlobalPayments\Api\Utils\WpAccessUserAgentFormatter;
 
 /**
  * Builds the wire request for the Worldpay Access HPP "Create a new
@@ -90,7 +91,11 @@ class AccessHppCreateTransactionRequestBuilder implements IRequestBuilder
         $headers = [
             'WP-CorrelationId' => $builder->correlationId,
         ];
-        if (!empty($builder->userAgent)) {
+        if ($builder->userAgent !== null && $builder->userAgent !== '') {
+            // The public property can bypass withUserAgent(), so check again.
+            if (WpAccessUserAgentFormatter::containsControlCharacters($builder->userAgent)) {
+                throw new ArgumentException('User-Agent must not contain control characters.');
+            }
             $headers['User-Agent'] = $builder->userAgent;
         }
 

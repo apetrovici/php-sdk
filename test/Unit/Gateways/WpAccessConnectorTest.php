@@ -26,6 +26,8 @@ use GlobalPayments\Api\ConfiguredServices;
 use GlobalPayments\Api\ServicesContainer;
 use GlobalPayments\Api\PaymentMethods\TransactionReference;
 use GlobalPayments\Api\ServiceConfigs\Gateways\WpAccessConfig;
+use GlobalPayments\Api\Utils\ReleaseVersionUtils;
+use GlobalPayments\Api\Utils\WpAccessUserAgentFormatter;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
@@ -77,6 +79,41 @@ class WpAccessConnectorTest extends TestCase
             'application/vnd.worldpay.payment_pages-v1.hal+json',
             $contentTypeProperty->getValue($this->connector)
         );
+    }
+
+    public function testConstructorSeedsFormattedUserAgent(): void
+    {
+        $expected = WpAccessUserAgentFormatter::format(
+            null,
+            (string) $this->config->environment,
+            PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION . '.' . PHP_RELEASE_VERSION,
+            ReleaseVersionUtils::getReleaseVersion()
+        );
+
+        $this->assertSame($expected, $this->connector->headers['User-Agent']);
+        $this->assertStringStartsWith('PHP/', $this->connector->headers['User-Agent']);
+        $this->assertStringEndsWith(
+            ' Try (php;version=' . ReleaseVersionUtils::getReleaseVersion() . ')',
+            $this->connector->headers['User-Agent']
+        );
+        $this->assertStringStartsNotWith('php;version=', $this->connector->headers['User-Agent']);
+    }
+
+    public function testOfflineDispatchSendsConfiguredUserAgentAndRecordsDynamicHeaders(): void
+    {
+        $connector = new TestWpAccessConnector($this->config);
+        $connector->dynamicHeaders['user-agent'] = 'synthetic-dynamic/1.0';
+        $connector->responseBody = '{"url":"https://example.test"}';
+        $builder = (new AccessHppCreateTransactionBuilder())
+            ->withMerchantEntity('merchant')->withNarrativeLine1('shop')
+            ->withTransactionReference('ref')->withAmount(250)->withCurrency('GBP')
+            ->withCorrelationId('correlation');
+
+        $connector->processBuilderRequest($builder);
+
+        $this->assertSame($connector->headers['User-Agent'], $connector->capturedHeaders['User-Agent']);
+        $this->assertSame([], $connector->capturedDynamicHeaders);
+        $this->assertSame(['user-agent' => 'synthetic-dynamic/1.0'], $connector->dynamicHeaders);
     }
 
     public function testSupportsOpenBankingIsFalse(): void
@@ -303,15 +340,12 @@ class WpAccessConnectorTest extends TestCase
         $this->assertSame('GBP', $decodedBody['value']['currency']);
     }
 
-    public function testPerRequestUserAgentWouldOverrideConnectorDefaultWhenMerged(): void
+    public function testPerRequestUserAgentIsCarriedOnTheBuiltRequest(): void
     {
-        // AC1-op documents User-Agent as an optional per-request header. The
-        // connector sets a stable default in its constructor; a caller that
-        // explicitly supplies one via withUserAgent() must override that
-        // default once processBuilderRequest() merges the built request's
-        // headers onto $this->headers. This asserts the built request
-        // actually carries the override (the merge step itself is simple
-        // array assignment, already covered structurally here).
+        // PLUG-3916 D11: withUserAgent() replaces the configured User-Agent
+        // for that HPP request only. The built request carries the override;
+        // WpAccessUserAgentConnectorTest covers the connector precedence and
+        // revert behavior.
         $builder = (new AccessHppCreateTransactionBuilder())
             ->withMerchantEntity('synthetic-merchant')
             ->withNarrativeLine1('synthetic narrative')
@@ -330,8 +364,8 @@ class WpAccessConnectorTest extends TestCase
 
     public function testBuilderWithoutExplicitUserAgentDoesNotProduceAUserAgentHeaderOnTheRequest(): void
     {
-        // Confirms the connector's default is left untouched (not merged
-        // over) when the caller does not request an override.
+        // Without an override the request carries no User-Agent, so the
+        // connector sends its configured value (PLUG-3916).
         $builder = (new AccessHppCreateTransactionBuilder())
             ->withMerchantEntity('synthetic-merchant')
             ->withNarrativeLine1('synthetic narrative')
@@ -449,6 +483,7 @@ class TestWpAccessConnector extends WpAccessConnector
     public string $capturedEndpoint = '';
     public string $capturedBody = '';
     public array $capturedHeaders = [];
+    public array $capturedDynamicHeaders = [];
 
     protected function sendRequest($verb, $endpoint, $data = null, ?array $queryStringParams = null)
     {
@@ -456,6 +491,7 @@ class TestWpAccessConnector extends WpAccessConnector
         $this->capturedEndpoint = $endpoint;
         $this->capturedBody = $data;
         $this->capturedHeaders = $this->headers;
+        $this->capturedDynamicHeaders = $this->dynamicHeaders;
         $response = new GatewayResponse();
         $response->statusCode = $this->responseStatus;
         $response->rawResponse = $this->responseBody;
