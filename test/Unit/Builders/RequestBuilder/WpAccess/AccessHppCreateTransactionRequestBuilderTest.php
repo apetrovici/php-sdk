@@ -94,6 +94,59 @@ class AccessHppCreateTransactionRequestBuilderTest extends TestCase
         $this->assertArrayNotHasKey('User-Agent', $request->headers);
     }
 
+    private function userAgentBuilder(): AccessHppCreateTransactionBuilder
+    {
+        return (new AccessHppCreateTransactionBuilder())
+            ->withMerchantEntity('synthetic-merchant')
+            ->withNarrativeLine1('synthetic narrative')
+            ->withTransactionReference('synthetic-ref-001')
+            ->withAmount(100)
+            ->withCurrency('USD')
+            ->withCorrelationId('fixed-correlation-id');
+    }
+
+    /**
+     * @dataProvider unsafeUserAgentProvider
+     */
+    #[DataProvider('unsafeUserAgentProvider')]
+    public function testBuildRequestRejectsUnsafeUserAgentSetDirectlyOnBuilder(string $userAgent): void
+    {
+        $builder = $this->userAgentBuilder();
+        $builder->userAgent = $userAgent;
+
+        try {
+            $this->requestBuilder->buildRequest($builder, $this->config);
+            $this->fail('Expected ArgumentException.');
+        } catch (ArgumentException $exception) {
+            $this->assertStringContainsString('User-Agent', $exception->getMessage());
+            $this->assertStringNotContainsString('injected', $exception->getMessage());
+        }
+    }
+
+    public static function unsafeUserAgentProvider(): array
+    {
+        return [
+            'crlf' => ["a\r\nX-injected: y"],
+            'nul' => ["a\0injected"],
+            'tab' => ["a\tinjected"],
+            'del' => ["a\x7Finjected"],
+        ];
+    }
+
+    public function testBuildRequestKeepsZeroUserAgentOverride(): void
+    {
+        $request = $this->requestBuilder->buildRequest($this->userAgentBuilder()->withUserAgent('0'), $this->config);
+
+        $this->assertSame('0', $request->headers['User-Agent']);
+    }
+
+    public function testBuildRequestOmitsEmptyUserAgentOverride(): void
+    {
+        $request = $this->requestBuilder->buildRequest($this->userAgentBuilder()->withUserAgent(''), $this->config);
+
+        $this->assertArrayNotHasKey('User-Agent', $request->headers);
+    }
+
     public function testBuildRequestMergesAdditionalFieldsIntoBody(): void
     {
         $builder = (new AccessHppCreateTransactionBuilder())

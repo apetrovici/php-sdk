@@ -606,4 +606,40 @@ class AccessHppCreateTransactionBuilderTest extends TestCase
 
         $this->assertSame(1234, $builder->amount);
     }
+
+    /**
+     * @dataProvider unsafeUserAgentProvider
+     */
+    #[DataProvider('unsafeUserAgentProvider')]
+    public function testWithUserAgentRejectsControlCharacters(string $userAgent): void
+    {
+        $builder = $this->validBuilder();
+
+        try {
+            $builder->withUserAgent($userAgent);
+            $this->fail('Expected ArgumentException.');
+        } catch (ArgumentException $exception) {
+            $this->assertStringContainsString('User-Agent', $exception->getMessage());
+            $this->assertStringNotContainsString('injected', $exception->getMessage());
+            $this->assertNull($builder->userAgent);
+        }
+    }
+
+    public static function unsafeUserAgentProvider(): array
+    {
+        return [
+            'crlf header injection' => ["a\r\nX-injected: y"],
+            'nul' => ["\0injected"],
+            'tab' => ["a\tinjected"],
+            'del' => ["a\x7Finjected"],
+        ];
+    }
+
+    public function testWithUserAgentStoresValidValueAndReturnsBuilder(): void
+    {
+        $builder = $this->validBuilder();
+
+        $this->assertSame($builder, $builder->withUserAgent('custom-client/2.0 (x; y)'));
+        $this->assertSame('custom-client/2.0 (x; y)', $builder->userAgent);
+    }
 }

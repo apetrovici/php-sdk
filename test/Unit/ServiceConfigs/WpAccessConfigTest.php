@@ -10,9 +10,12 @@ use GlobalPayments\Api\Entities\Enums\ServiceEndpoints;
 use GlobalPayments\Api\Entities\Exceptions\ConfigurationException;
 use GlobalPayments\Api\Entities\Exceptions\ApiException;
 use GlobalPayments\Api\Entities\Exceptions\UnsupportedTransactionException;
+use GlobalPayments\Api\Entities\WpAccess\WpAccessUserAgent;
 use GlobalPayments\Api\Gateways\WpAccessConnector;
 use GlobalPayments\Api\ServiceConfigs\Gateways\WpAccessConfig;
 use GlobalPayments\Api\ServicesContainer;
+use GlobalPayments\Api\Utils\ReleaseVersionUtils;
+use GlobalPayments\Api\Utils\WpAccessUserAgentFormatter;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -199,6 +202,96 @@ class WpAccessConfigTest extends TestCase
             $config->environment = Environment::TEST;
             ServicesContainer::configureService($config, $name);
             $this->assertInstanceOf(WpAccessConnector::class, ServicesContainer::instance()->getClient($name));
+        } finally {
+            ServicesContainer::removeConfiguration($name);
+        }
+    }
+
+    private static function fullUserAgent(): WpAccessUserAgent
+    {
+        $userAgent = new WpAccessUserAgent();
+        $userAgent->platformName = 'PrestaShop';
+        $userAgent->platformVersion = '8.1.0';
+        $userAgent->storeUrl = 'https://shop.example.com/checkout';
+        $userAgent->pluginName = 'gp-prestashop';
+        $userAgent->pluginVersion = '1.0.0';
+        $userAgent->cmsName = 'PrestaShop';
+        $userAgent->cmsVersion = '8.1.0';
+        $userAgent->integrationType = 'Offsite';
+
+        return $userAgent;
+    }
+
+    public function testValidatePassesWithoutUserAgentAndWithAFullUserAgent(): void
+    {
+        $config = $this->syntheticConfig();
+        $this->assertNull($config->userAgent);
+        $config->validate();
+        $this->assertTrue($config->validated);
+
+        $config->userAgent = self::fullUserAgent();
+        $config->validate();
+        $this->assertTrue($config->validated);
+    }
+
+    /**
+     * @dataProvider unsafeUserAgentProvider
+     */
+    #[DataProvider('unsafeUserAgentProvider')]
+    public function testValidateRejectsControlCharactersInUserAgentFields(string $field, string $character): void
+    {
+        $config = $this->syntheticConfig();
+        $config->userAgent = self::fullUserAgent();
+        $config->userAgent->{$field} = 'secret-value' . $character . 'tail';
+
+        try {
+            $config->validate();
+            $this->fail('Expected ConfigurationException.');
+        } catch (ConfigurationException $exception) {
+            $this->assertStringContainsString('userAgent.' . $field, $exception->getMessage());
+            $this->assertStringNotContainsString('secret-value', $exception->getMessage());
+            $this->assertFalse($config->validated);
+        }
+    }
+
+    public static function unsafeUserAgentProvider(): array
+    {
+        $cases = [];
+        foreach ([
+            'platformName', 'platformVersion', 'storeUrl', 'pluginName', 'pluginVersion',
+            'cmsName', 'cmsVersion', 'integrationType',
+        ] as $field) {
+            foreach (['cr' => "\r", 'lf' => "\n", 'nul' => "\0", 'del' => "\x7F", 'tab' => "\t"] as $name => $char) {
+                $cases[$field . ' ' . $name] = [$field, $char];
+            }
+        }
+
+        return $cases;
+    }
+
+    public function testConfiguredConnectorUsesFormattedUserAgent(): void
+    {
+        $name = 'wp-access-user-agent-' . uniqid();
+        $config = $this->syntheticConfig();
+        $config->environment = Environment::PRODUCTION;
+        $config->userAgent = self::fullUserAgent();
+        try {
+            ServicesContainer::configureService($config, $name);
+            $connector = ServicesContainer::instance()->getClient($name);
+            $property = new \ReflectionProperty(WpAccessConnector::class, 'userAgentHeader');
+            if (PHP_VERSION_ID < 80100) {
+                $property->setAccessible(true);
+            }
+            $expected = WpAccessUserAgentFormatter::format(
+                $config->userAgent,
+                Environment::PRODUCTION,
+                PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION . '.' . PHP_RELEASE_VERSION,
+                ReleaseVersionUtils::getReleaseVersion()
+            );
+            $this->assertSame($expected, $property->getValue($connector));
+            $this->assertSame($expected, $connector->headers['User-Agent']);
+            $this->assertStringContainsString('(shop.example.com)', $expected);
+            $this->assertStringContainsString(' Live (php;version=', $expected);
         } finally {
             ServicesContainer::removeConfiguration($name);
         }

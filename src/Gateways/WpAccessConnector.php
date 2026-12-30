@@ -28,6 +28,7 @@ use GlobalPayments\Api\Utils\WpAccessCancelLinkValidator;
 use GlobalPayments\Api\Utils\WpAccessCaptureLinkValidator;
 use GlobalPayments\Api\Utils\WpAccessNextLinkValidator;
 use GlobalPayments\Api\Utils\WpAccessRefundLinkValidator;
+use GlobalPayments\Api\Utils\WpAccessUserAgentFormatter;
 
 /**
  * WP Access RestGateway connector.
@@ -40,6 +41,11 @@ use GlobalPayments\Api\Utils\WpAccessRefundLinkValidator;
  * The legacy `IPaymentGateway` methods remain unsupported. HPP creation,
  * payment queries, capture, refund, cancellation and Tokens v3 token operations (list by
  * namespace, retrieve and delete) use the Access-specific builder dispatch.
+ *
+ * Every dispatched request sends exactly one `User-Agent`: the value built
+ * from `WpAccessConfig::$userAgent` and the environment when the connector is
+ * created, or the HPP `withUserAgent()` override for that request only. Any
+ * other `User-Agent` in the static or dynamic headers is removed.
  */
 class WpAccessConnector extends RestGateway implements IPaymentGateway, IAccessCapabilities, IAccessRequestGateway
 {
@@ -65,6 +71,9 @@ class WpAccessConnector extends RestGateway implements IPaymentGateway, IAccessC
 
     private WpAccessConfig $config;
 
+    /** User-Agent value built from the configuration when this connector was created. */
+    private string $userAgentHeader;
+
     public function __construct(WpAccessConfig $config)
     {
         parent::__construct();
@@ -73,12 +82,17 @@ class WpAccessConnector extends RestGateway implements IPaymentGateway, IAccessC
         $this->contentType = 'application/vnd.worldpay.payment_pages-v1.hal+json';
         $this->headers['Accept'] = 'application/vnd.worldpay.payment_pages-v1.hal+json';
         $this->headers['Authorization'] = 'Basic ' . base64_encode($config->username . ':' . $config->password);
-        // User-Agent identifies this SDK to Access (AC1-op: optional header),
-        // following the same value convention as GpApiConnector's x-gp-sdk
-        // header. A caller-supplied value via
-        // AccessHppCreateTransactionBuilder::withUserAgent() overrides this
-        // default per request in processBuilderRequest().
-        $this->headers['User-Agent'] = 'php;version=' . ReleaseVersionUtils::getReleaseVersion();
+        // PLUG-3916 D10, D13: the User-Agent is built once per connector from
+        // this configuration's metadata and environment, and ends with the SDK
+        // identity comment. Changing the configuration afterwards requires
+        // ServicesContainer::configureService() again.
+        $this->userAgentHeader = WpAccessUserAgentFormatter::format(
+            $config->userAgent,
+            (string) $config->environment,
+            PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION . '.' . PHP_RELEASE_VERSION,
+            ReleaseVersionUtils::getReleaseVersion()
+        );
+        $this->headers['User-Agent'] = $this->userAgentHeader;
     }
 
     public function supportsTransactionType(int $transactionType): bool
@@ -334,6 +348,7 @@ class WpAccessConnector extends RestGateway implements IPaymentGateway, IAccessC
             foreach ($request->headers as $name => $value) {
                 $this->headers[$name] = $value;
             }
+            $this->applyUserAgent($request);
             if ($builder instanceof WpAccessPaymentQueryBuilder) {
                 return $this->processPaymentQuery($builder, $request);
             }
@@ -367,6 +382,36 @@ class WpAccessConnector extends RestGateway implements IPaymentGateway, IAccessC
             $this->secureWpCancel = $secureWpCancel;
             $this->secureWpToken = $secureWpToken;
         }
+    }
+
+    /**
+     * Sets the single effective User-Agent for the current request (PLUG-3916
+     * D11, D12, D14). Any `User-Agent` in the static or dynamic headers, in
+     * any letter case, is removed first. A request-level value (only the HPP
+     * `withUserAgent()` override sets one) takes precedence over the
+     * configured value. `processBuilderRequest()` restores both header sets
+     * afterwards, so nothing carries over to the next request.
+     */
+    private function applyUserAgent(WpAccessRequest $request): void
+    {
+        $override = null;
+        foreach ($request->headers as $name => $value) {
+            if (strtolower((string) $name) === 'user-agent') {
+                $override = $value;
+                break;
+            }
+        }
+        foreach (array_keys($this->headers) as $name) {
+            if (strtolower((string) $name) === 'user-agent') {
+                unset($this->headers[$name]);
+            }
+        }
+        foreach (array_keys($this->dynamicHeaders) as $name) {
+            if (strtolower((string) $name) === 'user-agent') {
+                unset($this->dynamicHeaders[$name]);
+            }
+        }
+        $this->headers['User-Agent'] = $override ?? $this->userAgentHeader;
     }
 
     private function processToken(WpAccessTokenBuilder $builder, WpAccessRequest $request): mixed

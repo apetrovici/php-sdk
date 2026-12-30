@@ -7,6 +7,7 @@ use GlobalPayments\Api\Entities\Enums\Environment;
 use GlobalPayments\Api\Entities\Enums\GatewayProvider;
 use GlobalPayments\Api\Entities\Enums\ServiceEndpoints;
 use GlobalPayments\Api\Entities\Exceptions\ConfigurationException;
+use GlobalPayments\Api\Entities\WpAccess\WpAccessUserAgent;
 use GlobalPayments\Api\Gateways\WpAccessConnector;
 
 /**
@@ -26,6 +27,13 @@ class WpAccessConfig extends GatewayConfig
 
     /** Authenticated pagination sends credentials to the configured custom HTTPS origin. */
     public bool $allowCustomOriginPagination = false;
+
+    /**
+     * Optional integration metadata for the WP Access `User-Agent` header.
+     * The connector takes a snapshot when it is configured; call
+     * `ServicesContainer::configureService()` again after changing it.
+     */
+    public ?WpAccessUserAgent $userAgent = null;
 
     public function __construct()
     {
@@ -76,6 +84,15 @@ class WpAccessConfig extends GatewayConfig
             throw new ConfigurationException(
                 'WP Access requires both username and password (HTTP Basic Auth credentials).'
             );
+        }
+
+        if ($this->userAgent !== null) {
+            $invalidFields = $this->userAgent->validate();
+            if (!empty($invalidFields)) {
+                throw new ConfigurationException(
+                    'WP Access userAgent.' . $invalidFields[0] . ' must not contain control characters.'
+                );
+            }
         }
         parent::validate();
     }
