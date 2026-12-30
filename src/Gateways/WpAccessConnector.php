@@ -10,11 +10,13 @@ use GlobalPayments\Api\Builders\WpAccessCancelBuilder;
 use GlobalPayments\Api\Builders\WpAccessCaptureBuilder;
 use GlobalPayments\Api\Builders\WpAccessPaymentQueryBuilder;
 use GlobalPayments\Api\Builders\WpAccessRefundBuilder;
+use GlobalPayments\Api\Builders\WpAccessTokenBuilder;
 use GlobalPayments\Api\Builders\RequestBuilder\RequestBuilderFactory;
 use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\WpAccessCancelRequestBuilder;
 use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\WpAccessCaptureRequestBuilder;
 use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\WpAccessPaymentQueryRequestBuilder;
 use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\WpAccessRefundRequestBuilder;
+use GlobalPayments\Api\Builders\RequestBuilder\WpAccess\WpAccessTokenRequestBuilder;
 use GlobalPayments\Api\Entities\WpAccessRequest;
 use GlobalPayments\Api\Entities\Enums\GatewayProvider;
 use GlobalPayments\Api\Entities\Exceptions\UnsupportedTransactionException;
@@ -36,7 +38,8 @@ use GlobalPayments\Api\Utils\WpAccessRefundLinkValidator;
  * standard `RequestBuilderFactory` pipeline (`processBuilderRequest()`).
  *
  * The legacy `IPaymentGateway` methods remain unsupported. HPP creation,
- * payment queries, capture, refund and cancellation use the Access-specific builder dispatch.
+ * payment queries, capture, refund, cancellation and Tokens v3 token operations (list by
+ * namespace, retrieve and delete) use the Access-specific builder dispatch.
  */
 class WpAccessConnector extends RestGateway implements IPaymentGateway, IAccessCapabilities, IAccessRequestGateway
 {
@@ -181,6 +184,7 @@ class WpAccessConnector extends RestGateway implements IPaymentGateway, IAccessC
         $secureWpCapture = $this->secureWpCapture;
         $secureWpRefund = $this->secureWpRefund;
         $secureWpCancel = $this->secureWpCancel;
+        $secureWpToken = $this->secureWpToken;
         try {
             if ($builder instanceof WpAccessPaymentQueryBuilder) {
                 if ($builder->getMode() === WpAccessPaymentQueryBuilder::NEXT) {
@@ -213,6 +217,7 @@ class WpAccessConnector extends RestGateway implements IPaymentGateway, IAccessC
                 $this->secureWpCapture = false;
                 $this->secureWpRefund = false;
                 $this->secureWpCancel = false;
+                $this->secureWpToken = false;
             } elseif ($builder instanceof WpAccessCaptureBuilder || $builder instanceof WpAccessRefundBuilder ||
                 $builder instanceof WpAccessCancelBuilder) {
                 foreach ([$this->headers, $this->dynamicHeaders] as $headerSet) {
@@ -283,6 +288,48 @@ class WpAccessConnector extends RestGateway implements IPaymentGateway, IAccessC
                 $this->secureWpCapture = $builder instanceof WpAccessCaptureBuilder;
                 $this->secureWpRefund = $builder instanceof WpAccessRefundBuilder;
                 $this->secureWpCancel = $builder instanceof WpAccessCancelBuilder;
+                $this->secureWpToken = false;
+            } elseif ($builder instanceof WpAccessTokenBuilder) {
+                foreach ([$this->headers, $this->dynamicHeaders] as $headerSet) {
+                    foreach (array_keys($headerSet) as $name) {
+                        if (strtolower($name) === 'idempotency-key') {
+                            throw new UnsupportedTransactionException(
+                                'WP Access token operations do not support idempotency headers.'
+                            );
+                        }
+                    }
+                }
+                if ($builder->getOperation() !== WpAccessTokenBuilder::LIST) {
+                    $request->endpoint = WpAccessTokenRequestBuilder::target(
+                        $builder,
+                        $this->serviceUrl,
+                        $this->config
+                    );
+                    $this->serviceUrl = rtrim($this->serviceUrl, '/');
+                    $request->validate();
+                }
+                $stripped = [
+                    'wp-correlationid', 'wp-correlation-id', 'host', 'authorization', 'accept', 'content-type',
+                    'content-length', 'transfer-encoding'
+                ];
+                foreach (array_keys($this->headers) as $name) {
+                    if (in_array(strtolower($name), $stripped, true)) {
+                        unset($this->headers[$name]);
+                    }
+                }
+                foreach (array_keys($this->dynamicHeaders) as $name) {
+                    if (in_array(strtolower($name), $stripped, true)) {
+                        unset($this->dynamicHeaders[$name]);
+                    }
+                }
+                $this->headers['Authorization'] = 'Basic ' .
+                    base64_encode($this->config->username . ':' . $this->config->password);
+                $this->contentType = WpAccessTokenRequestBuilder::MEDIA_TYPE;
+                $this->secureWpQuery = false;
+                $this->secureWpCapture = false;
+                $this->secureWpRefund = false;
+                $this->secureWpCancel = false;
+                $this->secureWpToken = true;
             }
             foreach ($request->headers as $name => $value) {
                 $this->headers[$name] = $value;
@@ -298,6 +345,9 @@ class WpAccessConnector extends RestGateway implements IPaymentGateway, IAccessC
             }
             if ($builder instanceof WpAccessCancelBuilder) {
                 return $this->processCancel($request);
+            }
+            if ($builder instanceof WpAccessTokenBuilder) {
+                return $this->processToken($builder, $request);
             }
             $rawResponse = $this->doTransaction(
                 $request->httpVerb,
@@ -315,7 +365,44 @@ class WpAccessConnector extends RestGateway implements IPaymentGateway, IAccessC
             $this->secureWpCapture = $secureWpCapture;
             $this->secureWpRefund = $secureWpRefund;
             $this->secureWpCancel = $secureWpCancel;
+            $this->secureWpToken = $secureWpToken;
         }
+    }
+
+    private function processToken(WpAccessTokenBuilder $builder, WpAccessRequest $request): mixed
+    {
+        $response = $this->sendRequest($request->httpVerb, $request->endpoint, null, $request->queryParams);
+        $this->lastGatewayResponse = $response;
+        $headers = $this->parseHeaders($response->header ?? null);
+        $operation = $builder->getOperation();
+        if ($operation === WpAccessTokenBuilder::DELETE && $response->statusCode === 204) {
+            return WpAccessMapping::mapTokenDeleteResponse($headers);
+        }
+        if ($operation !== WpAccessTokenBuilder::DELETE && $response->statusCode === 200) {
+            return $operation === WpAccessTokenBuilder::LIST
+                ? WpAccessMapping::mapTokenListResponse($response->rawResponse, $headers)
+                : WpAccessMapping::mapTokenResponse($response->rawResponse, $headers);
+        }
+
+        // Token error bodies are not retained because they may echo sensitive token references.
+        $error = new GatewayException(
+            'WP Access token ' . $operation . ' failed with HTTP status ' . $response->statusCode
+        );
+        $error->httpStatusCode = $response->statusCode;
+        $error->responseHeaders = WpAccessMapping::filterTokenHeaders($headers);
+        $body = json_decode((string) $response->rawResponse);
+        if (json_last_error() !== JSON_ERROR_NONE) {
+            $error->responseParsingError = json_last_error_msg();
+        } elseif (is_object($body)) {
+            $error->errorCode = isset($body->errorName) && is_string($body->errorName) ? $body->errorName : null;
+            $error->responseMessage = isset($body->message) && is_string($body->message) ? $body->message : null;
+            $error->detailedErrorDescription = $error->responseMessage;
+            if (isset($body->validationErrors) && is_array($body->validationErrors)) {
+                $decoded = json_decode((string) $response->rawResponse, true);
+                $error->validationErrors = $decoded['validationErrors'];
+            }
+        }
+        throw $error;
     }
 
     private function processCancel(WpAccessRequest $request): mixed
